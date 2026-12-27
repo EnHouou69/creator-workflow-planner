@@ -9,7 +9,9 @@ A free, open-source productivity tool for independent YouTube creators.
 - Add, edit and delete video ideas
 - Write scripts, with a beginner template
 - Production status and checklist for each video
-- Publishing calendar with overdue warnings
+- Drag-and-drop board and list view
+- Publishing calendar with rescheduling and overdue warnings
+- Undo for deleted ideas, light and dark themes
 - Search, filter and sort
 - Export and import backups
 

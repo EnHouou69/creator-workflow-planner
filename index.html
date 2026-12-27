@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Organise your video ideas, scripts and publishing schedule.">
   <title>Creator Workflow Planner</title>
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=4">
 </head>
 <body>
   <header class="site-header">
     <a class="brand" href="./"><span class="brand-mark">C</span><span>Creator Workflow Planner</span></a>
     <div class="backup">
+      <button type="button" id="new-button" disabled title="Shortcut: N">+ New video</button>
+      <button type="button" class="secondary" id="theme-button">Light theme</button>
       <button type="button" class="secondary" id="export-button">Export backup</button>
       <button type="button" class="secondary" id="import-button">Import backup</button>
       <input type="file" id="import-file" accept=".json,application/json" hidden>
@@ -23,31 +25,21 @@
     <p id="message" class="message" role="status"></p>
 
     <section class="overview-grid">
-      <article class="card"><p class="muted">Total ideas</p><p class="count" id="total-count">0</p></article>
-      <article class="card"><p class="muted">In production</p><p class="count" id="production-count">0</p></article>
-      <article class="card"><p class="muted">Published</p><p class="count" id="published-count">0</p></article>
-      <article class="card"><p class="muted">Overdue</p><p class="count" id="overdue-count">0</p></article>
+      <button type="button" class="card stat" data-filter="All" aria-pressed="false"><span class="muted">Total ideas</span><span class="count" id="total-count">0</span></button>
+      <button type="button" class="card stat" data-filter="In production" aria-pressed="false"><span class="muted">In production</span><span class="count" id="production-count">0</span></button>
+      <button type="button" class="card stat" data-filter="Published" aria-pressed="false"><span class="muted">Published</span><span class="count" id="published-count">0</span></button>
+      <button type="button" class="card stat" data-filter="Overdue" aria-pressed="false"><span class="muted">Overdue</span><span class="count" id="overdue-count">0</span></button>
     </section>
 
-    <div class="workspace-grid">
-      <section class="card">
-        <h2>Add a video idea</h2>
-        <form id="idea-form">
-          <label for="idea-title">Video title or idea</label>
-          <input id="idea-title" type="text" placeholder="Enter your video idea..." required>
-          <label for="idea-status">Production status</label>
-          <select id="idea-status"></select>
-          <label for="publish-date">Target publishing date</label>
-          <input id="publish-date" type="date">
-          <label for="idea-notes">Notes</label>
-          <textarea id="idea-notes" rows="4" placeholder="Write your thoughts here..."></textarea>
-          <!-- Disabled until app.js runs, so the form can never reload the page -->
-          <button type="submit" id="add-button" disabled>Add to my ideas</button>
-        </form>
-      </section>
-
-      <section class="card">
-        <h2>Video ideas</h2>
+    <section class="card">
+      <div class="section-header">
+        <h2>Your videos</h2>
+        <div class="views">
+          <button type="button" class="secondary" id="board-view">Board</button>
+          <button type="button" class="secondary" id="list-view">List</button>
+        </div>
+      </div>
+      <div class="filters">
         <input id="idea-search" type="search" placeholder="Search titles, notes and scripts..." aria-label="Search ideas">
         <div class="row">
           <select id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option></select>
@@ -57,9 +49,10 @@
             <option value="title">Title A to Z</option>
           </select>
         </div>
-        <div id="ideas-list" aria-live="polite"></div>
-      </section>
-    </div>
+      </div>
+      <p class="muted hint" id="board-hint">Drag a card to another column to change its status.</p>
+      <div id="ideas-list"></div>
+    </section>
 
     <section class="card calendar-card">
       <div class="calendar-header">
@@ -67,11 +60,32 @@
         <h2 id="month-name"></h2>
         <button type="button" class="secondary" id="next-month" aria-label="Next month">&rarr;</button>
       </div>
+      <p class="muted hint">Click a date to add a video. Drag a video to reschedule it.</p>
       <div class="calendar-scroll"><div id="calendar" class="calendar"></div></div>
     </section>
 
     <footer>Creator Workflow Planner · Built for independent creators.</footer>
   </main>
+
+  <dialog id="adder">
+    <form id="idea-form">
+      <h2>Add a video idea</h2>
+          <label for="idea-title">Video title or idea</label>
+          <input id="idea-title" type="text" placeholder="Enter your video idea..." required>
+          <label for="idea-status">Production status</label>
+          <select id="idea-status"></select>
+          <label for="publish-date">Target publishing date</label>
+          <input id="publish-date" type="date">
+          <label for="idea-notes">Notes</label>
+          <textarea id="idea-notes" rows="4" placeholder="Write your thoughts here..."></textarea>
+          <div class="row">
+            <button type="button" class="secondary" id="add-cancel">Cancel</button>
+            <button type="submit">Add to my ideas</button>
+          </div>
+        </form>
+  </dialog>
+
+  <div id="toasts" role="status"></div>
 
   <dialog id="editor">
     <form id="editor-form">
@@ -95,6 +109,6 @@
     </form>
   </dialog>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

@@ -20,8 +20,27 @@ CALL TO ACTION
 const $ = id => document.getElementById(id);
 
 let editingId = null;
+let view = readSetting("creatorView", "board");
 let openedValues = "";
 let month = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+
+// ---------- Settings ----------
+
+function readSetting(key, fallback) {
+  try {
+    return localStorage.getItem(key) || fallback;
+  } catch (error) {
+    return fallback;
+  }
+}
+
+function saveSetting(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (error) {
+    console.error(error);
+  }
+}
 
 // ---------- Storage ----------
 
@@ -115,6 +134,66 @@ function fillStatuses(select) {
   STATUSES.forEach(status => select.add(new Option(status, status)));
 }
 
+function toast(text, undo) {
+  const box = make("div", "", "toast");
+  box.append(make("span", text));
+  if (undo) {
+    box.append(makeButton("Undo", "secondary", () => {
+      box.remove();
+      undo();
+    }));
+  }
+  $("toasts").append(box);
+  setTimeout(() => box.remove(), undo ? 10000 : 3000);
+}
+
+function setStatus(id, status) {
+  const idea = ideas.find(i => i.id === id);
+  if (!idea || idea.status === status) return;
+  idea.status = status;
+  update();
+  toast(`Moved to ${status}`);
+}
+
+function deleteIdea(idea) {
+  const position = ideas.indexOf(idea);
+  ideas.splice(position, 1);
+  update();
+  toast(`Deleted "${idea.title}"`, () => {
+    ideas.splice(position, 0, idea);
+    update();
+  });
+}
+
+// Lets an element receive a dragged video
+function dropTarget(element, type, onDrop) {
+  element.addEventListener("dragover", event => {
+    if (!event.dataTransfer.types.includes(type)) return;
+    event.preventDefault();
+    element.classList.add("drop");
+  });
+  element.addEventListener("dragleave", event => {
+    if (!element.contains(event.relatedTarget)) element.classList.remove("drop");
+  });
+  element.addEventListener("drop", event => {
+    event.preventDefault();
+    element.classList.remove("drop");
+    onDrop(Number(event.dataTransfer.getData(type)));
+  });
+}
+
+function draggable(element, type, id) {
+  element.draggable = true;
+  element.addEventListener("dragstart", event => event.dataTransfer.setData(type, id));
+}
+
+function openAdder(date = "") {
+  $("idea-form").reset();
+  $("publish-date").value = date;
+  $("adder").showModal();
+  $("idea-title").focus();
+}
+
 // ---------- Display ----------
 
 function render() {
@@ -125,9 +204,22 @@ function render() {
 
 function renderCounts() {
   $("total-count").textContent = ideas.length;
-  $("production-count").textContent = ideas.filter(i => !["Idea", "Published"].includes(i.status)).length;
+  $("production-count").textContent = ideas.filter(inProduction).length;
   $("published-count").textContent = ideas.filter(i => i.status === "Published").length;
   $("overdue-count").textContent = ideas.filter(isOverdue).length;
+  document.querySelectorAll(".stat").forEach(stat =>
+    stat.setAttribute("aria-pressed", String(stat.dataset.filter === $("status-filter").value)));
+}
+
+function inProduction(idea) {
+  return !["Idea", "Published"].includes(idea.status);
+}
+
+function matches(idea, filter) {
+  if (filter === "All") return true;
+  if (filter === "Overdue") return isOverdue(idea);
+  if (filter === "In production") return inProduction(idea);
+  return idea.status === filter;
 }
 
 function renderList() {
@@ -137,7 +229,7 @@ function renderList() {
 
   const shown = ideas
     .filter(i => [i.title, i.notes, i.script].some(text => text.toLowerCase().includes(search)))
-    .filter(i => status === "All" || i.status === status)
+    .filter(i => matches(i, status))
     .sort((a, b) => {
       if (order === "title") return a.title.localeCompare(b.title);
       if (order === "newest") return b.id - a.id;
@@ -145,17 +237,35 @@ function renderList() {
       return (a.publishDate || "9999").localeCompare(b.publishDate || "9999");
     });
 
+  const list = $("ideas-list");
+  list.className = view;
+  $("board-hint").hidden = view !== "board";
+  $("board-view").setAttribute("aria-pressed", String(view === "board"));
+  $("list-view").setAttribute("aria-pressed", String(view === "list"));
+
   if (shown.length === 0) {
     const empty = make("div", "", "empty-state");
     empty.append(
       make("h3", ideas.length ? "No matching ideas found." : "Your next video starts here."),
-      make("p", ideas.length ? "Try another search or filter." : "Add your first idea using the form.", "muted")
+      make("p", ideas.length ? "Try another search or filter." : "Press + New video to add your first idea.", "muted")
     );
-    $("ideas-list").replaceChildren(empty);
+    list.className = "list";
+    list.replaceChildren(empty);
     return;
   }
 
-  $("ideas-list").replaceChildren(...shown.map(makeCard));
+  if (view === "list") {
+    list.replaceChildren(...shown.map(makeCard));
+    return;
+  }
+
+  list.replaceChildren(...STATUSES.map(name => {
+    const column = make("div", "", "column");
+    const inColumn = shown.filter(i => i.status === name);
+    column.append(make("h3", `${name} (${inColumn.length})`), ...inColumn.map(makeCard));
+    dropTarget(column, "text/idea-status", id => setStatus(id, name));
+    return column;
+  }));
 }
 
 function makeCard(idea) {
@@ -166,25 +276,25 @@ function makeCard(idea) {
   select.setAttribute("aria-label", "Status of " + idea.title);
   fillStatuses(select);
   select.value = idea.status;
-  select.addEventListener("change", () => {
-    idea.status = select.value;
-    update();
-  });
+  select.addEventListener("change", () => setStatus(idea.id, select.value));
+  if (view === "board") draggable(card, "text/idea-status", idea.id);
+
+  const progress = make("progress");
+  progress.max = TASKS.length;
+  progress.value = idea.done.length;
+  progress.setAttribute("aria-label", "Checklist progress");
 
   const actions = make("div", "", "row");
   actions.append(
-    makeButton("Edit and script", "", () => openEditor(idea)),
-    makeButton("Delete", "danger", () => {
-      if (!confirm(`Delete "${idea.title}"?`)) return;
-      ideas = ideas.filter(item => item.id !== idea.id);
-      update();
-    })
+    makeButton("Edit", "", () => openEditor(idea)),
+    makeButton("Delete", "danger", () => deleteIdea(idea))
   );
 
   card.append(
     make("h3", idea.title),
     make("p", isOverdue(idea) ? "Overdue · " + date : date, "muted"),
     make("p", `Checklist: ${idea.done.length} of ${TASKS.length} done`, "muted"),
+    progress,
     make("p", idea.notes || "No notes added.", "muted notes"),
     select,
     actions
@@ -202,10 +312,26 @@ function renderCalendar() {
   for (let day = 1; day <= days; day++) {
     const key = dateKey(new Date(month.getFullYear(), month.getMonth(), day));
     const cell = make("div", "", "day" + (key === dateKey(new Date()) ? " today" : ""));
-    cell.append(make("span", String(day)));
+    const dayButton = makeButton(String(day), "day-number", () => openAdder(key));
+    dayButton.setAttribute("aria-label", "Add a video on " + key);
+    cell.append(dayButton);
+    cell.addEventListener("click", event => {
+      if (event.target === cell) openAdder(key);
+    });
+    dropTarget(cell, "text/idea-date", id => {
+      const idea = ideas.find(i => i.id === id);
+      if (!idea || idea.publishDate === key) return;
+      idea.publishDate = key;
+      update();
+      toast("Rescheduled to " + key);
+    });
     ideas
       .filter(i => i.publishDate === key)
-      .forEach(i => cell.append(makeButton(i.title, "event", () => openEditor(i))));
+      .forEach(i => {
+        const event = makeButton(i.title, "event", () => openEditor(i));
+        draggable(event, "text/idea-date", i.id);
+        cell.append(event);
+      });
     cells.push(cell);
   }
 
@@ -259,6 +385,7 @@ $("editor-form").addEventListener("submit", event => {
   Object.assign(ideas.find(i => i.id === editingId), values);
   $("editor").close();
   update();
+  toast("Changes saved");
 });
 
 $("cancel-button").addEventListener("click", closeEditor);
@@ -291,8 +418,9 @@ $("idea-form").addEventListener("submit", event => {
     publishDate: $("publish-date").value,
     notes: $("idea-notes").value.trim()
   }, 0));
-  $("idea-form").reset();
+  $("adder").close();
   update();
+  toast("Video added");
 });
 
 $("export-button").addEventListener("click", () => {
@@ -335,5 +463,41 @@ $("sort-order").addEventListener("change", renderList);
 fillStatuses($("idea-status"));
 fillStatuses($("edit-status"));
 fillStatuses($("status-filter"));
-$("add-button").disabled = false;
+["In production", "Overdue"].forEach(name => $("status-filter").add(new Option(name, name)));
+$("new-button").disabled = false;
+$("new-button").addEventListener("click", () => openAdder());
+$("add-cancel").addEventListener("click", () => $("adder").close());
+
+document.addEventListener("keydown", event => {
+  const typing = event.target.closest("input, textarea, select, dialog");
+  if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key.toLowerCase() === "n") {
+    event.preventDefault();
+    openAdder();
+  }
+});
+
+document.querySelectorAll(".stat").forEach(stat => stat.addEventListener("click", () => {
+  $("status-filter").value = stat.dataset.filter;
+  $("idea-search").value = "";
+  render();
+}));
+$("status-filter").addEventListener("change", renderCounts);
+
+["board", "list"].forEach(name => $(name + "-view").addEventListener("click", () => {
+  view = name;
+  saveSetting("creatorView", name);
+  renderList();
+}));
+
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  $("theme-button").textContent = theme === "light" ? "Dark theme" : "Light theme";
+}
+$("theme-button").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  setTheme(next);
+  saveSetting("creatorTheme", next);
+});
+setTheme(readSetting("creatorTheme", "dark"));
 render();
