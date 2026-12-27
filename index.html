@@ -5,23 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Organise your video ideas, scripts and publishing schedule.">
   <title>Creator Workflow Planner</title>
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
   <header class="site-header">
     <a class="brand" href="./"><span class="brand-mark">C</span><span>Creator Workflow Planner</span></a>
     <div class="backup">
-      <button type="button" id="new-button" disabled title="Shortcut: N">+ New video</button>
+      <button type="button" id="new-button" title="Shortcut: N" disabled>+ New video</button>
       <button type="button" class="secondary" id="theme-button">Light theme</button>
-      <button type="button" class="secondary" id="export-button">Export backup</button>
-      <button type="button" class="secondary" id="import-button">Import backup</button>
+      <button type="button" class="secondary" id="help-button" title="Keyboard shortcuts">Shortcuts</button>
+      <details id="data-menu">
+        <summary>Data ▾</summary>
+        <div class="menu">
+          <button type="button" class="secondary" id="export-button">Export backup</button>
+          <button type="button" class="secondary" id="import-button">Import backup</button>
+          <button type="button" class="secondary" id="csv-button">Export spreadsheet (CSV)</button>
+          <button type="button" class="secondary" id="ics-button">Export calendar (.ics)</button>
+        </div>
+      </details>
       <input type="file" id="import-file" accept=".json,application/json" hidden>
     </div>
   </header>
 
   <main class="page-shell">
     <h1>Plan your next great video.</h1>
-    <p class="muted">Ideas, scripts and publishing dates in one place. Everything is saved in this browser only, so export a backup now and then.</p>
+    <p class="muted">Everything is saved in this browser only, so export a backup now and then.</p>
+    <p class="next-upload" id="next-upload"></p>
     <p id="message" class="message" role="status"></p>
 
     <section class="overview-grid">
@@ -31,7 +40,20 @@
       <button type="button" class="card stat" data-filter="Overdue" aria-pressed="false"><span class="muted">Overdue</span><span class="count" id="overdue-count">0</span></button>
     </section>
 
-    <section class="card">
+    <nav class="tabs" aria-label="Sections">
+      <button type="button" class="secondary" data-tab="videos">Videos</button>
+      <button type="button" class="secondary" data-tab="calendar">Calendar</button>
+      <button type="button" class="secondary" data-tab="focus">Focus</button>
+      <button type="button" class="secondary" data-tab="insights">Insights</button>
+    </nav>
+
+    <section class="card" id="tab-videos">
+      <form id="quick-form">
+        <input id="quick-input" type="text" autocomplete="off" aria-label="Quick add" placeholder="Quick add: Desk setup tour friday !high #tech">
+        <button type="submit">Add</button>
+      </form>
+      <p class="muted hint" id="quick-preview">End with a day (today, friday, in 3 days), and use !high, !medium, !low or #tag.</p>
+
       <div class="section-header">
         <h2>Your videos</h2>
         <div class="views">
@@ -40,28 +62,65 @@
         </div>
       </div>
       <div class="filters">
-        <input id="idea-search" type="search" placeholder="Search titles, notes and scripts..." aria-label="Search ideas">
-        <div class="row">
-          <select id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option></select>
-          <select id="sort-order" aria-label="Sort ideas">
-            <option value="date">Publishing date</option>
-            <option value="newest">Newest first</option>
-            <option value="title">Title A to Z</option>
-          </select>
-        </div>
+        <input id="idea-search" type="search" placeholder="Search titles, notes, scripts and tags..." aria-label="Search ideas">
+        <select id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option></select>
+        <select id="tag-filter" aria-label="Filter by tag"><option value="">All tags</option></select>
+        <select id="sort-order" aria-label="Sort ideas">
+          <option value="date">Publishing date</option>
+          <option value="priority">Priority</option>
+          <option value="newest">Newest first</option>
+          <option value="title">Title A to Z</option>
+        </select>
       </div>
       <p class="muted hint" id="board-hint">Drag a card to another column to change its status.</p>
       <div id="ideas-list"></div>
     </section>
 
-    <section class="card calendar-card">
-      <div class="calendar-header">
-        <button type="button" class="secondary" id="previous-month" aria-label="Previous month">&larr;</button>
+    <section class="card" id="tab-calendar" hidden>
+      <div class="section-header">
         <h2 id="month-name"></h2>
-        <button type="button" class="secondary" id="next-month" aria-label="Next month">&rarr;</button>
+        <div class="views">
+          <button type="button" class="secondary" data-calendar="month">Month</button>
+          <button type="button" class="secondary" data-calendar="week">Week</button>
+          <button type="button" class="secondary" data-calendar="agenda">Agenda</button>
+        </div>
       </div>
-      <p class="muted hint">Click a date to add a video. Drag a video to reschedule it.</p>
+      <div class="views calendar-nav" id="calendar-nav">
+        <button type="button" class="secondary" id="previous-month" aria-label="Previous">&larr;</button>
+        <button type="button" class="secondary" id="today-button">Today</button>
+        <button type="button" class="secondary" id="next-month" aria-label="Next">&rarr;</button>
+      </div>
+      <p class="muted hint" id="calendar-hint">Click a date to add a video. Drag a video to reschedule it.</p>
       <div class="calendar-scroll"><div id="calendar" class="calendar"></div></div>
+    </section>
+
+    <section class="card focus-card" id="tab-focus" hidden>
+      <h2>Focus timer</h2>
+      <p class="muted">Work for 25 minutes, then take a break.</p>
+      <label for="focus-video">Working on</label>
+      <select id="focus-video"></select>
+      <div class="views">
+        <button type="button" class="secondary" data-minutes="25">Focus 25</button>
+        <button type="button" class="secondary" data-minutes="5">Break 5</button>
+        <button type="button" class="secondary" data-minutes="15">Break 15</button>
+      </div>
+      <p class="clock" id="clock">25:00</p>
+      <div class="row">
+        <button type="button" id="timer-start">Start</button>
+        <button type="button" class="secondary" id="timer-reset">Reset</button>
+      </div>
+      <p class="muted hint" id="sessions-today"></p>
+    </section>
+
+    <section class="card" id="tab-insights" hidden>
+      <h2>Insights</h2>
+      <div class="overview-grid insight-grid">
+        <div class="insight"><span class="muted">Published this month</span><span class="count" id="month-count">0</span></div>
+        <div class="insight"><span class="muted">Weekly upload streak</span><span class="count" id="streak-count">0</span></div>
+        <div class="insight"><span class="muted">Focus time</span><span class="count" id="focus-total">0m</span></div>
+      </div>
+      <h3>Videos by stage</h3>
+      <div id="stage-bars"></div>
     </section>
 
     <footer>Creator Workflow Planner · Built for independent creators.</footer>
@@ -70,38 +129,60 @@
   <dialog id="adder">
     <form id="idea-form">
       <h2>Add a video idea</h2>
-          <label for="idea-title">Video title or idea</label>
-          <input id="idea-title" type="text" placeholder="Enter your video idea..." required>
-          <label for="idea-status">Production status</label>
-          <select id="idea-status"></select>
-          <label for="publish-date">Target publishing date</label>
-          <input id="publish-date" type="date">
-          <label for="idea-notes">Notes</label>
-          <textarea id="idea-notes" rows="4" placeholder="Write your thoughts here..."></textarea>
-          <div class="row">
-            <button type="button" class="secondary" id="add-cancel">Cancel</button>
-            <button type="submit">Add to my ideas</button>
-          </div>
-        </form>
+      <label for="idea-title">Video title or idea</label>
+      <input id="idea-title" type="text" placeholder="Enter your video idea..." required>
+      <div class="pair">
+        <div><label for="idea-status">Status</label><select id="idea-status"></select></div>
+        <div><label for="publish-date">Publishing date</label><input id="publish-date" type="date"></div>
+        <div><label for="idea-priority">Priority</label><select id="idea-priority"></select></div>
+        <div><label for="idea-repeat">Repeat</label><select id="idea-repeat"></select></div>
+      </div>
+      <label for="idea-tags">Tags or series (separate with commas)</label>
+      <input id="idea-tags" type="text" placeholder="tutorial, tech">
+      <label for="idea-template">Video template</label>
+      <select id="idea-template"><option value="">Blank</option></select>
+      <label for="idea-notes">Notes</label>
+      <textarea id="idea-notes" rows="3" placeholder="Write your thoughts here..."></textarea>
+      <div class="row">
+        <button type="button" class="secondary" id="add-cancel">Cancel</button>
+        <button type="submit">Add to my ideas</button>
+      </div>
+    </form>
   </dialog>
-
-  <div id="toasts" role="status"></div>
 
   <dialog id="editor">
     <form id="editor-form">
       <h2>Edit video</h2>
       <label for="edit-title">Title</label>
       <input id="edit-title" type="text" required>
-      <div class="row">
+      <div class="pair">
         <div><label for="edit-status">Status</label><select id="edit-status"></select></div>
         <div><label for="edit-date">Publishing date</label><input id="edit-date" type="date"></div>
+        <div><label for="edit-priority">Priority</label><select id="edit-priority"></select></div>
+        <div><label for="edit-repeat">Repeat</label><select id="edit-repeat"></select></div>
       </div>
+      <label for="edit-tags">Tags or series (separate with commas)</label>
+      <input id="edit-tags" type="text">
       <label for="edit-notes">Notes</label>
       <textarea id="edit-notes" rows="3"></textarea>
+      <label for="edit-links">Links (one per line)</label>
+      <textarea id="edit-links" rows="2" placeholder="https://..."></textarea>
+      <div id="link-list"></div>
       <label for="edit-script">Script</label>
       <textarea id="edit-script" rows="12"></textarea>
-      <button type="button" class="secondary" id="template-button">Insert beginner script template</button>
-      <fieldset><legend>Production checklist</legend><div id="edit-checklist"></div></fieldset>
+      <p class="muted" id="word-count"></p>
+      <div class="row">
+        <select id="edit-template" aria-label="Script template"></select>
+        <button type="button" class="secondary" id="template-button">Insert template</button>
+      </div>
+      <fieldset>
+        <legend>Production checklist</legend>
+        <div id="edit-checklist"></div>
+        <div class="row">
+          <input id="new-step" type="text" placeholder="Add your own step..." aria-label="New checklist step">
+          <button type="button" class="secondary" id="add-step">Add step</button>
+        </div>
+      </fieldset>
       <div class="row">
         <button type="button" class="secondary" id="cancel-button">Cancel</button>
         <button type="submit">Save changes</button>
@@ -109,6 +190,18 @@
     </form>
   </dialog>
 
-  <script src="app.js?v=4"></script>
+  <dialog id="help">
+    <h2>Keyboard shortcuts</h2>
+    <p><kbd>N</kbd> New video</p>
+    <p><kbd>Q</kbd> Quick add</p>
+    <p><kbd>/</kbd> or <kbd>Ctrl</kbd> + <kbd>K</kbd> Search</p>
+    <p><kbd>1</kbd> to <kbd>4</kbd> Switch section</p>
+    <p><kbd>?</kbd> Show this list</p>
+    <form method="dialog" class="row"><button>Close</button></form>
+  </dialog>
+
+  <div id="toasts" role="status"></div>
+
+  <script src="app.js?v=5"></script>
 </body>
 </html>

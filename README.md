@@ -6,14 +6,17 @@ A free, open-source productivity tool for independent YouTube creators.
 
 ## Features
 
-- Add, edit and delete video ideas
-- Write scripts, with a beginner template
-- Production status and checklist for each video
 - Drag-and-drop board and list view
-- Publishing calendar with rescheduling and overdue warnings
-- Undo for deleted ideas, light and dark themes
-- Search, filter and sort
-- Export and import backups
+- Quick add: `Desk setup tour friday !high #tech`
+- Priority, tags or series, and repeating uploads
+- Scripts with video templates and a spoken-length estimate
+- Production checklist with your own steps, and reference links
+- Month, week and agenda calendar
+- Countdown to the next upload
+- Focus timer (25, 5 and 15 minutes)
+- Insights: monthly uploads, weekly streak and focus time
+- Export a backup, a spreadsheet (CSV) or a calendar file (.ics)
+- Undo for deletes, keyboard shortcuts, light and dark themes
 
 ## Your data
 
