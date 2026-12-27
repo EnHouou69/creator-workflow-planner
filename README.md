@@ -1,34 +1,30 @@
-Creator Workflow Planner
+# Creator Workflow Planner
 
 A free, open-source productivity tool for independent YouTube creators.
 
-Purpose
+**Try it:** https://enhouou69.github.io/creator-workflow-planner/
 
-The goal is to help creators organise their video ideas, scripts, production tasks and publishing schedules in one simple workspace.
+## Features
 
-Planned Features
+- Add, edit and delete video ideas
+- Write scripts, with a beginner template
+- Production status and checklist for each video
+- Publishing calendar with overdue warnings
+- Search, filter and sort
+- Export and import backups
 
-- Video idea management
-- Script organisation
-- Content production tracking
-- Publishing calendar
-- Search and filtering
-- Data backup and export
+## Your data
 
-Technology
+Ideas are saved only in your browser. Clearing site data removes them, so export a backup regularly.
 
-This project is being developed while learning web development.
+## Run it locally
 
-Planned technologies:
+Download the files and open `index.html` in a browser. No build step is needed.
 
-- HTML
-- CSS
-- JavaScript
+## Built with
 
-Project Status
+HTML, CSS and JavaScript. This is a learning project.
 
-Early development. Features are being built and tested.
+## License
 
-License
-
-MIT License.
+MIT. See [LICENSE](LICENSE).
