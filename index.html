@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Organise your video ideas, scripts and publishing schedule.">
   <title>Creondea — Your Creative Workflow</title>
-  <link rel="stylesheet" href="styles.css?v=5">
+  <link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
   <header class="site-header">
@@ -28,10 +28,21 @@
   </header>
 
   <main class="page-shell">
-    <h1>Make room for your next big idea.</h1>
-    <p class="muted">Everything is saved in this browser only, so export a backup now and then.</p>
-    <p class="next-upload" id="next-upload"></p>
-    <p id="message" class="message" role="status"></p>
+    <section class="hero">
+      <p class="hero-eyebrow">Creondea · Creative workflow</p>
+      <h1>Make room for your <em>next big idea.</em></h1>
+      <p class="hero-lead">Capture a video idea in seconds. Shape it from script to publish. Keep your calendar, focus time and progress in one calm place.</p>
+      <p class="muted">Everything is saved in this browser only, so export a backup now and then.</p>
+      <div class="hero-points">
+        <span class="hero-point">Video ideas</span>
+        <span class="hero-point">Calendar</span>
+        <span class="hero-point">Production board</span>
+        <span class="hero-point">Focus timer</span>
+        <span class="hero-point">Insights</span>
+      </div>
+      <p class="next-upload" id="next-upload"></p>
+      <p id="message" class="message" role="status"></p>
+    </section>
 
     <section class="overview-grid">
       <button type="button" class="card stat" data-filter="All" aria-pressed="false"><span class="muted">Total ideas</span><span class="count" id="total-count">0</span></button>
@@ -123,7 +134,7 @@
       <div id="stage-bars"></div>
     </section>
 
-    <footer>Creator Workflow Planner · Built for independent creators.</footer>
+    <footer>Creondea · Built for independent creators.</footer>
   </main>
 
   <dialog id="adder">
@@ -202,6 +213,6 @@
 
   <div id="toasts" role="status"></div>
 
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>

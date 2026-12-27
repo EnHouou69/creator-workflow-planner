@@ -639,7 +639,7 @@ function renderTimer() {
   $("clock").textContent = clock;
   $("timer-start").textContent = timer.end ? "Pause" : "Start";
   $("sessions-today").textContent = `Focus sessions finished today: ${sessionsToday()}`;
-  document.title = timer.end ? `${clock} · Creator Workflow Planner` : "Creator Workflow Planner";
+  document.title = timer.end ? `${clock} · Creondea` : "Creondea — Your Creative Workflow";
   document.querySelectorAll("[data-minutes]").forEach(button =>
     button.setAttribute("aria-pressed", String(Number(button.dataset.minutes) === timer.minutes)));
 }
@@ -918,7 +918,7 @@ function exportCalendar() {
   const safe = text => text.replace(/\r/g, "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/([;,])/g, "\\$1");
   const compact = key => key.replace(/-/g, "");
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
-  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Creator Workflow Planner//EN"];
+  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Creondea//EN"];
   planned.forEach(i => lines.push(
     "BEGIN:VEVENT",
     `UID:${i.id}@creator-workflow-planner`,
