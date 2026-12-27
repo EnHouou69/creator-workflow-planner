@@ -1,0 +1,139 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Organise your video ideas and content workflow.">
+  <title>Creator Workflow Planner</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+
+  <header class="site-header">
+    <a class="brand" href="#">
+      <span class="brand-mark">C</span>
+      <span>Creator Workflow Planner</span>
+    </a>
+    <p>Your ideas, organised.</p>
+  </header>
+
+  <main class="page-shell">
+
+    <section class="welcome-section">
+      <p class="eyebrow">CREATOR WORKSPACE</p>
+      <h1>Plan your next great video.</h1>
+      <p>Keep your ideas, scripts and production progress in one place.</p>
+    </section>
+
+    <section class="overview-grid">
+
+      <article class="overview-card">
+        <p>Total ideas</p>
+        <p id="total-count">0</p>
+      </article>
+
+      <article class="overview-card">
+        <p>In production</p>
+        <p id="production-count">0</p>
+      </article>
+
+      <article class="overview-card">
+        <p>Published</p>
+        <p id="published-count">0</p>
+      </article>
+
+    </section>
+
+    <div class="workspace-grid">
+
+      <section class="panel">
+
+        <p class="eyebrow">START HERE</p>
+        <h2>Add a video idea</h2>
+
+        <form id="idea-form">
+
+          <label for="idea-title">Video title or idea</label>
+          <input
+            id="idea-title"
+            name="title"
+            type="text"
+            placeholder="Enter your video idea..."
+            required
+          >
+
+          <label for="idea-status">Production status</label>
+          <select id="idea-status" name="status">
+            <option>Idea</option>
+            <option>Planning</option>
+            <option>Scripting</option>
+            <option>Editing</option>
+            <option>Ready to publish</option>
+            <option>Published</option>
+          </select>
+
+          <label for="publish-date">Target publishing date</label>
+          <input
+            id="publish-date"
+            name="publishDate"
+            type="date"
+          >
+
+          <label for="idea-notes">Notes or script ideas</label>
+          <textarea
+            id="idea-notes"
+            name="notes"
+            rows="5"
+            placeholder="Write your thoughts here..."
+          ></textarea>
+
+          <button type="submit">Add to my ideas</button>
+
+        </form>
+
+      </section>
+
+      <section class="panel">
+
+        <p class="eyebrow">YOUR CONTENT</p>
+        <h2>Video ideas</h2>
+
+        <input
+          id="idea-search"
+          type="search"
+          placeholder="Search your ideas..."
+        >
+
+        <select id="status-filter">
+          <option value="All">All statuses</option>
+          <option>Idea</option>
+          <option>Planning</option>
+          <option>Scripting</option>
+          <option>Editing</option>
+          <option>Ready to publish</option>
+          <option>Published</option>
+        </select>
+
+        <div id="ideas-list" aria-live="polite">
+
+          <div class="empty-state">
+            <h3>Your next video starts here.</h3>
+            <p>Add your first idea using the form.</p>
+          </div>
+
+        </div>
+
+      </section>
+
+    </div>
+
+    <footer>
+      <p>Creator Workflow Planner · Built for independent creators.</p>
+    </footer>
+
+  </main>
+
+</body>
+</html>
