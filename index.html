@@ -1,139 +1,100 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Organise your video ideas and content workflow.">
+  <meta name="description" content="Organise your video ideas, scripts and publishing schedule.">
   <title>Creator Workflow Planner</title>
-  <link rel="stylesheet" href="styles.css?v=2">
+  <link rel="stylesheet" href="styles.css?v=3">
 </head>
-
 <body>
-
   <header class="site-header">
-    <a class="brand" href="#">
-      <span class="brand-mark">C</span>
-      <span>Creator Workflow Planner</span>
-    </a>
-    <p>Your ideas, organised.</p>
+    <a class="brand" href="./"><span class="brand-mark">C</span><span>Creator Workflow Planner</span></a>
+    <div class="backup">
+      <button type="button" class="secondary" id="export-button">Export backup</button>
+      <button type="button" class="secondary" id="import-button">Import backup</button>
+      <input type="file" id="import-file" accept=".json,application/json" hidden>
+    </div>
   </header>
 
   <main class="page-shell">
-
-    <section class="welcome-section">
-      <p class="eyebrow">CREATOR WORKSPACE</p>
-      <h1>Plan your next great video.</h1>
-      <p>Keep your ideas, scripts and production progress in one place.</p>
-    </section>
+    <h1>Plan your next great video.</h1>
+    <p class="muted">Ideas, scripts and publishing dates in one place. Everything is saved in this browser only, so export a backup now and then.</p>
+    <p id="message" class="message" role="status"></p>
 
     <section class="overview-grid">
-
-      <article class="overview-card">
-        <p>Total ideas</p>
-        <p id="total-count">0</p>
-      </article>
-
-      <article class="overview-card">
-        <p>In production</p>
-        <p id="production-count">0</p>
-      </article>
-
-      <article class="overview-card">
-        <p>Published</p>
-        <p id="published-count">0</p>
-      </article>
-
+      <article class="card"><p class="muted">Total ideas</p><p class="count" id="total-count">0</p></article>
+      <article class="card"><p class="muted">In production</p><p class="count" id="production-count">0</p></article>
+      <article class="card"><p class="muted">Published</p><p class="count" id="published-count">0</p></article>
+      <article class="card"><p class="muted">Overdue</p><p class="count" id="overdue-count">0</p></article>
     </section>
 
     <div class="workspace-grid">
-
-      <section class="panel">
-
-        <p class="eyebrow">START HERE</p>
+      <section class="card">
         <h2>Add a video idea</h2>
-
         <form id="idea-form">
-
           <label for="idea-title">Video title or idea</label>
-          <input
-            id="idea-title"
-            name="title"
-            type="text"
-            placeholder="Enter your video idea..."
-            required
-          >
-
+          <input id="idea-title" type="text" placeholder="Enter your video idea..." required>
           <label for="idea-status">Production status</label>
-          <select id="idea-status" name="status">
-            <option>Idea</option>
-            <option>Planning</option>
-            <option>Scripting</option>
-            <option>Editing</option>
-            <option>Ready to publish</option>
-            <option>Published</option>
-          </select>
-
+          <select id="idea-status"></select>
           <label for="publish-date">Target publishing date</label>
-          <input
-            id="publish-date"
-            name="publishDate"
-            type="date"
-          >
-
-          <label for="idea-notes">Notes or script ideas</label>
-          <textarea
-            id="idea-notes"
-            name="notes"
-            rows="5"
-            placeholder="Write your thoughts here..."
-          ></textarea>
-
-          <button type="submit">Add to my ideas</button>
-
+          <input id="publish-date" type="date">
+          <label for="idea-notes">Notes</label>
+          <textarea id="idea-notes" rows="4" placeholder="Write your thoughts here..."></textarea>
+          <!-- Disabled until app.js runs, so the form can never reload the page -->
+          <button type="submit" id="add-button" disabled>Add to my ideas</button>
         </form>
-
       </section>
 
-      <section class="panel">
-
-        <p class="eyebrow">YOUR CONTENT</p>
+      <section class="card">
         <h2>Video ideas</h2>
-
-        <input
-          id="idea-search"
-          type="search"
-          placeholder="Search your ideas..."
-        >
-
-        <select id="status-filter">
-          <option value="All">All statuses</option>
-          <option>Idea</option>
-          <option>Planning</option>
-          <option>Scripting</option>
-          <option>Editing</option>
-          <option>Ready to publish</option>
-          <option>Published</option>
-        </select>
-
-        <div id="ideas-list" aria-live="polite">
-
-          <div class="empty-state">
-            <h3>Your next video starts here.</h3>
-            <p>Add your first idea using the form.</p>
-          </div>
-
+        <input id="idea-search" type="search" placeholder="Search titles, notes and scripts..." aria-label="Search ideas">
+        <div class="row">
+          <select id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option></select>
+          <select id="sort-order" aria-label="Sort ideas">
+            <option value="date">Publishing date</option>
+            <option value="newest">Newest first</option>
+            <option value="title">Title A to Z</option>
+          </select>
         </div>
-
+        <div id="ideas-list" aria-live="polite"></div>
       </section>
-
     </div>
 
-    <footer>
-      <p>Creator Workflow Planner · Built for independent creators.</p>
-    </footer>
+    <section class="card calendar-card">
+      <div class="calendar-header">
+        <button type="button" class="secondary" id="previous-month" aria-label="Previous month">&larr;</button>
+        <h2 id="month-name"></h2>
+        <button type="button" class="secondary" id="next-month" aria-label="Next month">&rarr;</button>
+      </div>
+      <div class="calendar-scroll"><div id="calendar" class="calendar"></div></div>
+    </section>
 
+    <footer>Creator Workflow Planner · Built for independent creators.</footer>
   </main>
-<script src="app.js"></script>
+
+  <dialog id="editor">
+    <form id="editor-form">
+      <h2>Edit video</h2>
+      <label for="edit-title">Title</label>
+      <input id="edit-title" type="text" required>
+      <div class="row">
+        <div><label for="edit-status">Status</label><select id="edit-status"></select></div>
+        <div><label for="edit-date">Publishing date</label><input id="edit-date" type="date"></div>
+      </div>
+      <label for="edit-notes">Notes</label>
+      <textarea id="edit-notes" rows="3"></textarea>
+      <label for="edit-script">Script</label>
+      <textarea id="edit-script" rows="12"></textarea>
+      <button type="button" class="secondary" id="template-button">Insert beginner script template</button>
+      <fieldset><legend>Production checklist</legend><div id="edit-checklist"></div></fieldset>
+      <div class="row">
+        <button type="button" class="secondary" id="cancel-button">Cancel</button>
+        <button type="submit">Save changes</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js?v=3"></script>
 </body>
 </html>
