@@ -1,4 +1,4 @@
-
+alert("JavaScript is running!");
 // ======================================
 // CREATOR WORKFLOW PLANNER
 // First functional version
