@@ -7,6 +7,7 @@ const PRIORITIES = { "": "None", low: "Low", medium: "Medium", high: "High" };
 const RANK = { high: 3, medium: 2, low: 1, "": 0 };
 const REPEATS = { "": "Does not repeat", weekly: "Every week", fortnightly: "Every 2 weeks", monthly: "Every month" };
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const TAB_TITLES = { videos: "Videos", calendar: "Calendar", focus: "Focus", insights: "Insights", planner: "AI Planner" };
 const TEMPLATES = {
   "Basic": {
     script: "HOOK (first 10 seconds)\n\n\nINTRO (what viewers will get)\n\n\nMAIN POINTS\n1.\n2.\n3.\n\nCALL TO ACTION\n",
@@ -96,6 +97,21 @@ function nextDate(key, repeat) {
 
 function startOfWeek(key) {
   return addDays(key, -parseDate(key).getDay());
+}
+
+function addMonths(key, count) {
+  const date = parseDate(key);
+  const target = new Date(date.getFullYear(), date.getMonth() + count, 1);
+  const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(date.getDate(), lastDay));
+  return dateKey(target);
+}
+
+// The first date on or after the start date that falls on a chosen weekday
+function nextWeekdayOnOrAfter(startKey, weekday) {
+  let date = startKey;
+  while (parseDate(date).getDay() !== weekday) date = addDays(date, 1);
+  return date;
 }
 
 // ---------- Storage ----------
@@ -330,12 +346,13 @@ function render() {
 }
 
 function showTab(name) {
-  tab = ["videos", "calendar", "focus", "insights"].includes(name) ? name : "videos";
+  tab = ["videos", "calendar", "focus", "insights", "planner"].includes(name) ? name : "videos";
   saveSetting("creatorTab", tab);
   document.querySelectorAll("[data-tab]").forEach(button => {
     button.setAttribute("aria-pressed", String(button.dataset.tab === tab));
     $("tab-" + button.dataset.tab).hidden = button.dataset.tab !== tab;
   });
+  $("header-title").textContent = TAB_TITLES[tab];
 }
 
 function renderCounts() {
@@ -343,6 +360,8 @@ function renderCounts() {
   $("production-count").textContent = ideas.filter(inProduction).length;
   $("published-count").textContent = ideas.filter(i => i.status === "Published").length;
   $("overdue-count").textContent = ideas.filter(isOverdue).length;
+  $("nav-videos-count").textContent = ideas.length;
+  $("nav-calendar-count").textContent = ideas.filter(i => i.publishDate && i.status !== "Published").length;
   document.querySelectorAll(".stat").forEach(stat =>
     stat.setAttribute("aria-pressed", String(stat.dataset.filter === $("status-filter").value)));
 }
@@ -355,6 +374,9 @@ function renderNextUpload() {
   $("next-upload").textContent = next
     ? `Next upload: ${next.title} (${relativeDay(next.publishDate)})`
     : "No upcoming upload scheduled.";
+  $("sidebar-next-upload").textContent = next
+    ? `${next.title} · ${relativeDay(next.publishDate)}`
+    : "Nothing scheduled yet.";
 }
 
 function renderTagFilter() {
@@ -867,6 +889,530 @@ function previewQuickAdd() {
   $("quick-preview").textContent = $("quick-input").value.trim() ? "Will add: " + parts.filter(Boolean).join(" · ") : quickHint;
 }
 
+// ---------- AI Planner ----------
+
+const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, a: 1, an: 1 };
+const INTERVAL_WORDS = "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve";
+const ITEM_WORDS = "videos?|shorts?|reels?|posts?|episodes?|vlogs?|plans?|ideas?|uploads?";
+const COUNT_PATTERN = `\\b(\\d{1,3}|${INTERVAL_WORDS}|a|an)\\s+(?:new\\s+)?(?:(?!(?:week|weeks|month|months|day|days|of|in|on|for|and)\\b)[a-z][a-z'-]*\\s+){0,2}(?:${ITEM_WORDS})\\b`;
+const MONTH_PATTERN = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const SCHEDULE_WEEKDAY = "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)";
+const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const SHORT_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WEEKLY_DEFAULT_DAYS = { 2: [2, 4], 3: [1, 3, 5], 4: [1, 2, 4, 5], 5: [1, 2, 3, 4, 5], 6: [1, 2, 3, 4, 5, 6], 7: [0, 1, 2, 3, 4, 5, 6] };
+const TITLE_MINOR_WORDS = new Set(["a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "with", "vs", "via"]);
+const TITLE_PROPER_WORDS = { youtube: "YouTube", iphone: "iPhone", ipad: "iPad", ios: "iOS", chatgpt: "ChatGPT", tiktok: "TikTok" };
+const TITLE_ANGLES = [
+  "The Complete Guide",
+  "5 Tips for Beginners",
+  "Common Mistakes to Avoid",
+  "Step-by-Step Tutorial",
+  "Tools and Gear I Use",
+  "Behind the Scenes",
+  "Quick Start in 10 Minutes",
+  "Your Questions Answered",
+  "My Honest Results",
+  "What I Would Do Differently",
+  "Advanced Tips",
+  "Best Ideas From Viewers"
+];
+const GENERIC_TOPIC = /^(?:(?:my|the|our|this|next)\s+)?(?:week|month|calendar|schedule|planner|content|channel|ideas?|videos?|posts?|plans?|uploads?|week of content|month of content)$/i;
+
+let aiDraft = [];
+let aiSummary = null;
+
+function numberValue(word) {
+  const text = String(word).toLowerCase();
+  if (/^\d+$/.test(text)) return Number(text);
+  return NUMBER_WORDS[text] || 0;
+}
+
+function monthIndex(word) {
+  const name = word.toLowerCase().replace(/\./g, "");
+  return MONTH_NAMES.findIndex(month => month.startsWith(name));
+}
+
+function titleCase(text) {
+  return String(text).trim().split(/\s+/).map((word, index) => {
+    if (/^[A-Z0-9]{2,}$/.test(word)) return word;
+    const lower = word.toLowerCase();
+    if (TITLE_PROPER_WORDS[lower]) return TITLE_PROPER_WORDS[lower];
+    if (index > 0 && TITLE_MINOR_WORDS.has(lower)) return lower;
+    return lower.charAt(0).toUpperCase() + lower.slice(1);
+  }).join(" ");
+}
+
+// Text before the first scheduling detail, such as "every Tuesday" or "next week"
+function cutSchedule(text) {
+  const pattern = new RegExp([
+    String.raw`\s+(?:starting|beginning)\s+(?:on\s+)?(?:today|tomorrow|next\b|this\b|in\s+\d|\d{4}-\d{2}-\d{2}|${MONTH_PATTERN}|${SCHEDULE_WEEKDAY})`,
+    String.raw`\s+from\s+(?:${SCHEDULE_WEEKDAY}|next\b|today\b|tomorrow\b|\d{4}-\d{2}-\d{2}|${MONTH_PATTERN}\.?\s+\d{1,2})`,
+    String.raw`\s+(?:every|each)\s+(?:day|weekday|week|month|other|${INTERVAL_WORDS}|\d|${SCHEDULE_WEEKDAY})`,
+    String.raw`\s+(?:once\s+(?:a|per|each)\s+week|(?:twice|thrice)\s+(?:a|per|each)\s+week|(?:\d|${INTERVAL_WORDS})\s+times?\s+(?:a|per|each)\s+week)\b`,
+    String.raw`\s+(?:daily|weekly|monthly|fortnightly|biweekly|weekdays?)\b(?=\s*(?:[,.;!?]|$|at\b|starting\b|beginning\b|from\b|on\b|in\b|\d))`,
+    String.raw`\s+(?:next\s+)?${SCHEDULE_WEEKDAY}\b(?=\s*(?:[,.;!?]|$|at\b|starting\b|beginning\b|from\b))`,
+    String.raw`\s+on\s+(?:${SCHEDULE_WEEKDAY}|next\b|today\b|tomorrow\b|\d{4}-\d{2}-\d{2}|${MONTH_PATTERN}\.?\s+\d)`,
+    String.raw`\s+(?:next\s+(?:week|month)\b(?!['’]s)|this\s+week\b|today\b|tomorrow\b)`,
+    String.raw`\s+in\s+\d+\s+(?:days?|weeks?|months?)`,
+    String.raw`\s+\d{4}-\d{2}-\d{2}\b`,
+    String.raw`\s+${MONTH_PATTERN}\.?\s+\d{1,2}(?:st|nd|rd|th)?\b`,
+    String.raw`\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b`,
+    String.raw`\s+(?:high|medium|low)\s+priority\b`,
+    String.raw`\s+priority\s*[:=]?\s*(?:high|medium|low)\b`
+  ].join("|"), "i");
+  const match = text.match(pattern);
+  return match ? text.slice(0, match.index) : text;
+}
+
+function fallbackTopic(text) {
+  let result = text
+    .replace(/^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+(?:please\s+)?|help\s+me\s+|i\s+(?:need|want|would\s+like)\s+(?:to\s+)?|give\s+me\s+)/i, " ")
+    .replace(/^\s*(?:please\s+)?(?:plan|schedule|add|create|make|build|set\s*up|organi[sz]e|map\s+out|put\s+together|let'?s\s+(?:plan|make|create|build))\b/i, " ")
+    .replace(new RegExp(COUNT_PATTERN, "gi"), " ")
+    .replace(/\b(?:to\s+(?:my|the)\s+(?:calendar|planner|schedule|channel))\b/gi, " ")
+    .replace(/^\s*(?:a|an|the|some|new|for|on|to)\s+/i, "");
+  return result.replace(/\s+/g, " ").trim().replace(/^[\s,;:\-–—]+|[\s,;:.!?\-–—]+$/g, "").trim();
+}
+
+function finishTopic(phrase, count, scheduleText) {
+  const text = cutSchedule(String(phrase)).replace(/^[\s,;:\-–—]+|[\s,;:.!?\-–—]+$/g, "").replace(/\s+/g, " ").trim();
+  let series = "";
+  let listText = text;
+  const colon = listText.match(/^([^:]{2,60}):\s*([\s\S]+)$/);
+  if (colon) {
+    series = colon[1].trim();
+    listText = colon[2].trim();
+  }
+  const listContext = Boolean(series) || /[,;\n]/.test(listText);
+  let parts = listText.split(/\s*(?:,|;|\n)\s*/).map(part => part.trim()).filter(Boolean);
+  if (listContext) parts = parts.flatMap(part => part.split(/\s+(?:and|&)\s+/i));
+  else if (count > 1) {
+    // Keep phrases like "tips and tricks for editing" as one topic
+    const pieces = listText.split(/\s+(?:and|&)\s+/i);
+    parts = pieces.length === 2 && /\b(?:for|of|in|on|to|with|from|about)\b/i.test(pieces[1]) ? [listText] : pieces;
+  }
+  parts = [...new Set(parts
+    .map(part => part.replace(/^["'“‘]+|["'”’]+$/g, "").trim())
+    .filter(part => part && !GENERIC_TOPIC.test(part)))];
+  return { topics: parts, series, scheduleText };
+}
+
+// Reads the topic, the series name and the list of titles from a goal
+function extractTopic(work, count) {
+  const quoted = [...work.matchAll(/"([^"]{2,90})"|“([^”]{2,90})”/g)]
+    .map(match => (match[1] || match[2] || "").trim()).filter(Boolean);
+  if (quoted.length) return { topics: [...new Set(quoted)], series: "", scheduleText: work };
+
+  const about = work.match(/\b(?:about|covering|on the topic of|focused on|centred on|centered on|around)\s+([\s\S]+)$/i);
+  if (about) {
+    const before = work.slice(0, about.index);
+    const raw = about[1];
+    const topicPart = cutSchedule(raw);
+    const tail = raw.slice(topicPart.length);
+    return finishTopic(topicPart, count, `${before} ${tail}`);
+  }
+
+  const prefix = cutSchedule(work);
+  const tail = work.slice(prefix.length);
+  const colon = prefix.match(/^([^:]{1,80}):\s*([\s\S]+)$/);
+  if (colon) return finishTopic(colon[2], count, `${colon[1]} ${tail}`);
+
+  const phrase = fallbackTopic(prefix);
+  return finishTopic(phrase, count, phrase ? work.replace(phrase, " ") : work);
+}
+
+function weekdayIndexes(text) {
+  const indexes = [];
+  const pattern = new RegExp(`\\b(${SCHEDULE_WEEKDAY})s?\\b`, "gi");
+  let match;
+  while ((match = pattern.exec(text))) {
+    const index = WEEKDAYS.indexOf(match[1].toLowerCase());
+    if (index >= 0) indexes.push(index);
+  }
+  return indexes;
+}
+
+// Weekdays that form a repeating rule, not just the first date
+function cadenceWeekdays(lower) {
+  const every = lower.match(new RegExp(`\\b(?:every|each)\\s+(?:week\\s+on\\s+)?((?:${SCHEDULE_WEEKDAY})s?(?:\\s*(?:,|and|&)\\s*(?:${SCHEDULE_WEEKDAY})s?)*)`, "i"));
+  if (every) return [...new Set(weekdayIndexes(every[1]))];
+  const plural = lower.match(new RegExp(`\\b((?:${SCHEDULE_WEEKDAY})s(?:\\s*(?:,|and|&)\\s*(?:${SCHEDULE_WEEKDAY})s?)*)`, "i"));
+  if (plural) return [...new Set(weekdayIndexes(plural[1]))];
+  const pair = lower.match(new RegExp(`\\b(${SCHEDULE_WEEKDAY})\\s+(?:and|&)\\s+(${SCHEDULE_WEEKDAY})\\b`, "i"));
+  if (pair) return [...new Set(weekdayIndexes(`${pair[1]} and ${pair[2]}`))];
+  return [];
+}
+
+function parseCadence(text) {
+  const lower = String(text).toLowerCase();
+  const cadenceDays = cadenceWeekdays(lower);
+  let cadence = null;
+  let inferredCount = 0;
+  let match;
+
+  if (/\b(?:every\s+other|every\s+two|every\s+2)\s+weeks?\b|\bfortnightly\b|\bbi-?weekly\b/.test(lower)) {
+    cadence = { kind: "day", interval: 14, label: "every 2 weeks" };
+  } else if ((match = lower.match(new RegExp(`\\bevery\\s+(\\d{1,2}|${INTERVAL_WORDS})\\s+days?\\b`)))) {
+    const days = numberValue(match[1]);
+    if (days > 0) cadence = { kind: "day", interval: days, label: `every ${days} ${days === 1 ? "day" : "days"}` };
+  } else if ((match = lower.match(new RegExp(`\\bevery\\s+(\\d{1,2}|${INTERVAL_WORDS})\\s+weeks?\\b`)))) {
+    const weeks = numberValue(match[1]);
+    if (weeks > 0) cadence = { kind: "day", interval: weeks * 7, label: weeks === 1 ? "every week" : `every ${weeks} weeks` };
+  } else if ((match = lower.match(new RegExp(`\\bevery\\s+(\\d{1,2}|${INTERVAL_WORDS})\\s+months?\\b`)))) {
+    const months = numberValue(match[1]);
+    if (months > 0) cadence = { kind: "month", step: months, label: months === 1 ? "every month" : `every ${months} months` };
+  }
+
+  if (!cadence) {
+    const otherDay = lower.match(new RegExp(`\\bevery\\s+other\\s+(${SCHEDULE_WEEKDAY})\\b`, "i"));
+    if (otherDay) cadence = { kind: "day", interval: 14, label: `every other ${titleCase(otherDay[1])}` };
+  }
+
+  if (!cadence && /\b(?:every|each|on)\s+weekdays?\b|\bweekdays?\s+only\b|\bmon(?:day)?\s*(?:-|to|through)\s*fri(?:day)?\b/.test(lower)) {
+    cadence = { kind: "weekdays", weekdays: [1, 2, 3, 4, 5], label: "every weekday" };
+  }
+
+  if (!cadence) {
+    let perWeek = 0;
+    const times = lower.match(new RegExp(`\\b(\\d|${INTERVAL_WORDS})\\s+times?\\s+(?:a|per|each)\\s+week\\b`));
+    if (times) perWeek = numberValue(times[1]);
+    else if (/\btwice\s+(?:a|per|each)\s+week\b/.test(lower)) perWeek = 2;
+    else if (/\bthrice\s+(?:a|per|each)\s+week\b/.test(lower)) perWeek = 3;
+    else if (/\bonce\s+(?:a|per|each)\s+week\b/.test(lower)) perWeek = 1;
+    if (perWeek > 7) perWeek = 0;
+    if (perWeek === 1) {
+      const day = cadenceDays[0];
+      cadence = day === undefined
+        ? { kind: "day", interval: 7, label: "once a week" }
+        : { kind: "weekdays", weekdays: [day], label: "every " + titleCase(WEEKDAYS[day]) };
+    } else if (perWeek > 1) {
+      const picked = WEEKLY_DEFAULT_DAYS[perWeek].slice(0, perWeek);
+      const days = [...cadenceDays].sort((a, b) => a - b);
+      picked.forEach(day => { if (days.length < perWeek && !days.includes(day)) days.push(day); });
+      const chosen = days.slice(0, perWeek);
+      cadence = {
+        kind: "weekdays",
+        weekdays: chosen,
+        label: `${perWeek} times a week (${chosen.map(day => SHORT_WEEKDAYS[day]).join(" & ")})`
+      };
+    }
+  }
+
+  if (!cadence && cadenceDays.length) {
+    const days = [...cadenceDays].sort((a, b) => a - b);
+    cadence = {
+      kind: "weekdays",
+      weekdays: days,
+      label: days.length === 1 ? "every " + titleCase(WEEKDAYS[days[0]]) : "every " + days.map(day => SHORT_WEEKDAYS[day]).join(" & ")
+    };
+  }
+
+  if (!cadence && /\bdaily\b|\bevery\s+day\b|\beach\s+day\b/.test(lower)) {
+    cadence = { kind: "day", interval: 1, label: "every day" };
+  }
+  if (!cadence && /\bweekly\b|\bevery\s+week\b/.test(lower)) {
+    cadence = { kind: "day", interval: 7, label: "every week" };
+  }
+  if (!cadence && /\bmonthly\b|\bevery\s+month\b/.test(lower)) {
+    cadence = { kind: "month", step: 1, label: "every month" };
+  }
+
+  const weekOf = /\bweek\s+of\s+(?:content|videos?|posts?|uploads?)\b/.test(lower);
+  const monthOf = /\bmonth\s+of\s+(?:content|videos?|posts?|uploads?)\b/.test(lower);
+  if (!cadence && weekOf) {
+    cadence = { kind: "day", interval: 1, label: "every day for a week" };
+    inferredCount = 7;
+  } else if (!cadence && monthOf) {
+    cadence = { kind: "day", interval: 7, label: "every week for a month" };
+    inferredCount = 4;
+  }
+  if (weekOf && cadence && cadence.kind === "day" && cadence.interval === 1) inferredCount = 7;
+  if (monthOf && cadence && cadence.kind === "day" && cadence.interval === 7 && !inferredCount) inferredCount = 4;
+
+  if (cadence && cadence.kind === "day" && cadence.interval >= 7) {
+    const anchor = lower.match(new RegExp(`\\b(?:every\\s+other|every\\s+(?:\\d{1,2}|${INTERVAL_WORDS})\\s+weeks?|fortnightly|bi-?weekly|every\\s+week)\\b[^.;,]*?\\b(${SCHEDULE_WEEKDAY})\\b`, "i"))
+      || lower.match(new RegExp(`\\bon\\s+(${SCHEDULE_WEEKDAY})\\b`, "i"));
+    if (anchor) cadence.anchor = WEEKDAYS.indexOf(anchor[1].toLowerCase());
+  }
+
+  return { cadence, inferredCount };
+}
+
+function parseStartDate(text, cadence) {
+  const lower = String(text).toLowerCase();
+  const now = today();
+
+  let match = lower.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  if (match && validDate(match[1]) && dateKey(parseDate(match[1])) === match[1]) return match[1];
+
+  match = lower.match(new RegExp(`\\b${MONTH_PATTERN}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b`, "i"));
+  if (match) {
+    const month = monthIndex(match[1]);
+    const day = Number(match[2]);
+    if (month >= 0 && day >= 1 && day <= 31) {
+      const year = Number(now.slice(0, 4));
+      let key = dateKey(new Date(year, month, day));
+      if (dateKey(parseDate(key)) === key) {
+        if (key < now) key = dateKey(new Date(year + 1, month, day));
+        return key;
+      }
+    }
+  }
+
+  match = lower.match(/\bin\s+(\d{1,3})\s+(days?|weeks?|months?)\b/);
+  if (match) {
+    const amount = Number(match[1]);
+    if (match[2].startsWith("day")) return addDays(now, amount);
+    if (match[2].startsWith("week")) return addDays(now, amount * 7);
+    return addMonths(now, amount);
+  }
+
+  const dayMention = lower.match(new RegExp(`\\b(?:starting|beginning|from|on|by)\\s+(?:on\\s+)?(?:next\\s+)?(${SCHEDULE_WEEKDAY})\\b|\\bnext\\s+(${SCHEDULE_WEEKDAY})\\b`, "i"));
+  const weekday = dayMention ? WEEKDAYS.indexOf(dayMention[1] || dayMention[2]) : -1;
+
+  if (/\bnext\s+week\b(?!['’]s)/.test(lower)) {
+    const nextMonday = addDays(startOfWeek(now), 8);
+    return weekday >= 0 ? nextWeekdayOnOrAfter(nextMonday, weekday) : nextMonday;
+  }
+  if (/\bnext\s+month\b(?!['’]s)/.test(lower)) {
+    const date = parseDate(now);
+    const first = dateKey(new Date(date.getFullYear(), date.getMonth() + 1, 1));
+    return weekday >= 0 ? nextWeekdayOnOrAfter(first, weekday) : first;
+  }
+  if (/\btomorrow\b/.test(lower)) return addDays(now, 1);
+  if (/\btoday\b/.test(lower)) return now;
+
+  if (weekday >= 0) {
+    const hasStartWord = new RegExp(`\\b(?:starting|beginning|from|by)\\s+(?:on\\s+)?(?:next\\s+)?${SCHEDULE_WEEKDAY}\\b|\\bnext\\s+${SCHEDULE_WEEKDAY}\\b`, "i").test(lower);
+    if (cadence && cadence.kind === "weekdays" && cadence.weekdays.length > 1 && !hasStartWord) return now;
+    const nextOnly = new RegExp(`\\bnext\\s+${SCHEDULE_WEEKDAY}\\b`, "i").test(lower);
+    let diff = (weekday - parseDate(now).getDay() + 7) % 7;
+    if (nextOnly && diff === 0) diff = 7;
+    return addDays(now, diff);
+  }
+  return now;
+}
+
+function scheduleDates(start, count, cadence) {
+  if (!cadence) return Array.from({ length: count }, (_, index) => addDays(start, index));
+  if (cadence.kind === "month") {
+    return Array.from({ length: count }, (_, index) => addMonths(start, index * cadence.step));
+  }
+  if (cadence.kind === "weekdays") {
+    const dates = [];
+    let date = start;
+    let guard = 0;
+    while (dates.length < count && guard < 4000) {
+      if (cadence.weekdays.includes(parseDate(date).getDay())) dates.push(date);
+      date = addDays(date, 1);
+      guard++;
+    }
+    return dates;
+  }
+  const first = cadence.anchor === undefined ? start : nextWeekdayOnOrAfter(start, cadence.anchor);
+  return Array.from({ length: count }, (_, index) => addDays(first, index * cadence.interval));
+}
+
+function repeatForCadence(cadence, count) {
+  if (!cadence || count !== 1) return "";
+  if (cadence.kind === "weekdays" && cadence.weekdays.length === 1) return "weekly";
+  if (cadence.kind === "day" && cadence.interval === 7) return "weekly";
+  if (cadence.kind === "day" && cadence.interval === 14) return "fortnightly";
+  if (cadence.kind === "month" && cadence.step === 1) return "monthly";
+  return "";
+}
+
+function planTitles(topicData, count) {
+  const { topics, series } = topicData;
+  const prefix = series ? titleCase(series) + ": " : "";
+  const main = titleCase(topics[0]);
+  const titles = topics.length > 1
+    ? topics.map(topic => prefix + titleCase(topic))
+    : [prefix + main];
+  let angle = 0;
+  while (titles.length < count) {
+    const candidate = angle < TITLE_ANGLES.length
+      ? (series ? prefix + TITLE_ANGLES[angle] : `${main}: ${TITLE_ANGLES[angle]}`)
+      : `${series ? prefix : main + ": "}Part ${angle - TITLE_ANGLES.length + 2}`;
+    if (!titles.includes(candidate)) titles.push(candidate);
+    angle++;
+  }
+  return titles.slice(0, count);
+}
+
+// Turns a plain-language goal into a draft list of video plans
+function buildAiPlan(input) {
+  const goal = String(input || "").trim();
+  if (!goal) return { ok: false, error: "Write a goal first. For example: Plan 3 videos about home office setup every Tuesday." };
+
+  let work = goal;
+  const tags = [];
+  work = work.replace(/(^|\s)#([a-zA-Z0-9_-]+)/g, (whole, space, tag) => {
+    if (!/^\d+$/.test(tag)) tags.push(tag.toLowerCase());
+    return space;
+  });
+
+  let priority = "";
+  work = work.replace(/(^|\s)!(high|medium|low)\b/gi, (whole, space, value) => {
+    priority = value.toLowerCase();
+    return space;
+  });
+  if (!priority) work = work.replace(/\b(high|medium|low)\s+priority\b/gi, (whole, value) => { priority = value.toLowerCase(); return " "; });
+  if (!priority) work = work.replace(/\bpriority\s*[:=]?\s*(high|medium|low)\b/gi, (whole, value) => { priority = value.toLowerCase(); return " "; });
+
+  const countMatch = work.match(new RegExp(COUNT_PATTERN, "i"));
+  const countGiven = Boolean(countMatch);
+  const givenCount = countGiven ? numberValue(countMatch[1]) : 0;
+  if (countGiven && (givenCount < 1 || givenCount > 52)) {
+    return { ok: false, error: "Choose between 1 and 52 videos at a time." };
+  }
+
+  const topicData = extractTopic(work, givenCount);
+  if (!topicData.topics.length) {
+    return { ok: false, error: "Add what the videos should be about. For example: Plan 3 videos about home office setup every Tuesday." };
+  }
+
+  const { cadence, inferredCount } = parseCadence(topicData.scheduleText);
+  let count = givenCount;
+  if (!count) {
+    if (inferredCount) count = inferredCount;
+    else if (topicData.topics.length > 1) count = topicData.topics.length;
+    else if (cadence) count = 4;
+    else count = 1;
+  }
+
+  let schedule = cadence;
+  if (!schedule && count > 1) schedule = { kind: "day", interval: 2, label: "every 2 days" };
+  const start = parseStartDate(topicData.scheduleText, schedule);
+  const dates = scheduleDates(start, count, schedule);
+  const repeat = repeatForCadence(schedule, count);
+  const seriesTag = topicData.series ? topicData.series.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") : "";
+  const allTags = textList([...tags, seriesTag]);
+  const titles = planTitles(topicData, count);
+
+  const plans = dates.map((publishDate, index) => ({
+    title: titles[index],
+    status: "Planning",
+    publishDate,
+    priority,
+    repeat,
+    tags: allTags,
+    notes: "",
+    script: "",
+    steps: [],
+    done: []
+  }));
+
+  return {
+    ok: true,
+    plans,
+    cadenceLabel: schedule ? schedule.label : "",
+    priorityText: priority ? PRIORITIES[priority] + " priority" : ""
+  };
+}
+
+function clearAiResult() {
+  aiDraft = [];
+  aiSummary = null;
+  $("ai-result").hidden = true;
+  $("ai-preview").replaceChildren();
+  $("ai-summary").replaceChildren();
+  $("ai-error").hidden = true;
+  $("ai-error").textContent = "";
+}
+
+function showAiError(text) {
+  aiDraft = [];
+  aiSummary = null;
+  $("ai-result").hidden = true;
+  $("ai-preview").replaceChildren();
+  $("ai-error").textContent = text;
+  $("ai-error").hidden = false;
+}
+
+function renderAiPreview() {
+  const hasDraft = aiDraft.length > 0;
+  $("ai-result").hidden = !hasDraft;
+  $("ai-add").disabled = !hasDraft;
+  if (!hasDraft || !aiSummary) {
+    $("ai-preview").replaceChildren();
+    if (!hasDraft) $("ai-summary").replaceChildren();
+    return;
+  }
+
+  const formatDay = key => shortDate(key, { weekday: "short", month: "short", day: "numeric" });
+  let range = formatDay(aiDraft[0].publishDate);
+  if (aiDraft.length > 1) range += " to " + formatDay(aiDraft[aiDraft.length - 1].publishDate);
+  const detail = [aiSummary.cadenceLabel, range, aiSummary.priorityText].filter(Boolean).join(" · ");
+  $("ai-summary").replaceChildren(
+    make("strong", `${aiDraft.length} ${aiDraft.length === 1 ? "plan" : "plans"} ready to review`),
+    make("span", detail)
+  );
+
+  $("ai-preview").replaceChildren(...aiDraft.map((plan, index) => {
+    const item = make("article", "", "ai-item");
+    const date = parseDate(plan.publishDate);
+    const when = make("div", "", "ai-date");
+    when.append(
+      make("span", date.toLocaleDateString("en", { weekday: "short" })),
+      make("strong", date.toLocaleDateString("en", { month: "short", day: "numeric" }))
+    );
+
+    const info = make("div", "", "ai-info");
+    info.append(make("h3", plan.title));
+    const chips = make("div", "", "chips");
+    if (plan.priority) chips.append(make("span", PRIORITIES[plan.priority] + " priority", "chip " + plan.priority));
+    if (plan.repeat) chips.append(make("span", "↻ " + REPEATS[plan.repeat], "chip"));
+    chips.append(...plan.tags.map(tagChip));
+    if (chips.children.length) info.append(chips);
+    info.append(make("p", `${date.toLocaleDateString("en", { weekday: "long", month: "long", day: "numeric" })} · ${relativeDay(plan.publishDate)}`, "muted"));
+
+    const remove = makeButton("Remove", "secondary ai-remove", () => {
+      aiDraft.splice(index, 1);
+      if (!aiDraft.length) clearAiResult();
+      else renderAiPreview();
+    });
+    remove.setAttribute("aria-label", "Remove " + plan.title);
+    item.append(when, info, remove);
+    return item;
+  }));
+}
+
+function runAiPlanner(event) {
+  if (event) event.preventDefault();
+  const result = buildAiPlan($("ai-goal").value);
+  if (!result.ok) {
+    showAiError(result.error);
+    return;
+  }
+  aiDraft = result.plans;
+  aiSummary = { cadenceLabel: result.cadenceLabel, priorityText: result.priorityText };
+  $("ai-error").hidden = true;
+  $("ai-error").textContent = "";
+  renderAiPreview();
+}
+
+function addAiDraft() {
+  if (!aiDraft.length) return;
+  const added = [];
+  aiDraft.forEach(plan => {
+    const item = normalise({ ...plan, id: newId() }, 0);
+    ideas.push(item);
+    added.push(item);
+  });
+  const ids = new Set(added.map(plan => plan.id));
+  $("ai-goal").value = "";
+  clearAiResult();
+  cursor = added[0].publishDate;
+  setSidebar(false, false);
+  update();
+  showTab("calendar");
+  toast(`${added.length} ${added.length === 1 ? "plan" : "plans"} added to your calendar`, () => {
+    ideas = ideas.filter(plan => !ids.has(plan.id));
+    update();
+  });
+}
+
 // ---------- Export and import ----------
 
 function download(name, text, type) {
@@ -955,6 +1501,32 @@ function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
   $("theme-button").textContent = theme === "light" ? "Dark theme" : "Light theme";
 }
+
+function setSidebar(open, restoreFocus = true) {
+  $("sidebar").classList.toggle("open", open);
+  $("sidebar-overlay").hidden = !open;
+  $("menu-button").setAttribute("aria-expanded", String(open));
+  if (open) {
+    $("sidebar-close").focus();
+  } else if (restoreFocus && $("sidebar").contains(document.activeElement)) {
+    $("menu-button").focus();
+  }
+}
+
+$("menu-button").addEventListener("click", () => setSidebar(true));
+$("sidebar-close").addEventListener("click", () => setSidebar(false));
+$("sidebar-overlay").addEventListener("click", () => setSidebar(false));
+$("sidebar-ai-button").addEventListener("click", () => {
+  showTab("planner");
+  setSidebar(false, false);
+  $("ai-goal").focus();
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && $("sidebar").classList.contains("open")) setSidebar(false);
+});
+window.matchMedia("(min-width: 981px)").addEventListener("change", event => {
+  if (event.matches) setSidebar(false, false);
+});
 
 $("idea-form").addEventListener("submit", event => {
   event.preventDefault();
@@ -1050,7 +1622,10 @@ $("theme-button").addEventListener("click", () => {
 });
 
 document.querySelectorAll("[data-tab]").forEach(button =>
-  button.addEventListener("click", () => showTab(button.dataset.tab)));
+  button.addEventListener("click", () => {
+    showTab(button.dataset.tab);
+    setSidebar(false, false);
+  }));
 document.querySelectorAll(".stat").forEach(stat => stat.addEventListener("click", () => {
   $("status-filter").value = stat.dataset.filter;
   $("tag-filter").value = "";
@@ -1077,6 +1652,30 @@ document.querySelectorAll("[data-calendar]").forEach(button => button.addEventLi
   saveSetting("creatorCalendar", calendarView);
   renderCalendar();
 }));
+$("ai-form").addEventListener("submit", runAiPlanner);
+$("ai-add").addEventListener("click", addAiDraft);
+$("ai-clear").addEventListener("click", () => {
+  $("ai-goal").value = "";
+  clearAiResult();
+  $("ai-goal").focus();
+});
+$("ai-discard").addEventListener("click", () => {
+  clearAiResult();
+  $("ai-goal").focus();
+});
+$("ai-goal").addEventListener("input", () => {
+  if (aiDraft.length) clearAiResult();
+  else if (!$("ai-error").hidden) {
+    $("ai-error").hidden = true;
+    $("ai-error").textContent = "";
+  }
+});
+document.querySelectorAll("[data-ai-example]").forEach(button => button.addEventListener("click", () => {
+  $("ai-goal").value = button.dataset.aiExample;
+  runAiPlanner();
+  $("ai-goal").focus();
+}));
+
 $("previous-month").addEventListener("click", () => moveCalendar(-1));
 $("next-month").addEventListener("click", () => moveCalendar(1));
 $("today-button").addEventListener("click", () => {
@@ -1110,7 +1709,7 @@ document.addEventListener("keydown", event => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
   }
 
-  const tabs = { 1: "videos", 2: "calendar", 3: "focus", 4: "insights" };
+  const tabs = { 1: "videos", 2: "calendar", 3: "focus", 4: "insights", 5: "planner" };
   if (search || key === "/") {
     showTab("videos");
     $("idea-search").focus();

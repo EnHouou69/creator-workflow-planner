@@ -6,6 +6,8 @@ A free, open-source productivity tool for independent YouTube creators.
 
 ## Features
 
+- Sidebar navigation with counts, next-upload preview and a mobile menu
+- AI Planner: describe a goal in plain words, review the draft schedule, then add it to the calendar
 - Drag-and-drop board and list view
 - Quick add: `Desk setup tour friday !high #tech`
 - Priority, tags or series, and repeating uploads
@@ -21,6 +23,8 @@ A free, open-source productivity tool for independent YouTube creators.
 ## Your data
 
 Ideas are saved only in your browser. Clearing site data removes them, so export a backup regularly.
+
+The AI Planner runs in your browser. It needs no account, API key or internet connection, and it only adds plans after you approve the draft.
 
 ## Run it locally
 
