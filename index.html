@@ -5,12 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Organise your video ideas, scripts and publishing schedule.">
   <title>Creondea — Your Creative Workflow</title>
-  <link rel="stylesheet" href="styles.css?v=6">
+  <link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
   <header class="site-header">
     <a class="brand" href="./"><span class="brand-mark">Cr</span><span>Creondea</span></a>
     <div class="backup">
+      <button type="button" class="secondary" id="sidebar-toggle" aria-controls="sidebar" aria-expanded="false">☰ Menu</button>
       <button type="button" id="new-button" title="Shortcut: N" disabled>+ New video</button>
       <button type="button" class="secondary" id="theme-button">Light theme</button>
       <button type="button" class="secondary" id="help-button" title="Keyboard shortcuts">Shortcuts</button>
@@ -26,6 +27,60 @@
       <input type="file" id="import-file" accept=".json,application/json" hidden>
     </div>
   </header>
+
+  <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+  <aside class="sidebar" id="sidebar" aria-label="Accounts, branches and info" hidden>
+    <div class="sidebar-head">
+      <h2>Sidebar</h2>
+      <button type="button" class="secondary small" id="sidebar-close" aria-label="Close sidebar">Close</button>
+    </div>
+    <nav class="sidebar-nav" aria-label="Sidebar sections">
+      <button type="button" class="secondary" data-side="accounts" aria-pressed="true">Accounts</button>
+      <button type="button" class="secondary" data-side="branches" aria-pressed="false">Branches</button>
+      <button type="button" class="secondary" data-side="info" aria-pressed="false">Info</button>
+    </nav>
+
+    <section class="side-panel" id="side-accounts">
+      <h3>Accounts</h3>
+      <p class="muted" id="account-status"></p>
+      <form id="auth-form" hidden>
+        <label for="auth-name" id="auth-name-label" hidden>Name</label>
+        <input id="auth-name" type="text" autocomplete="name" placeholder="Your name" hidden>
+        <label for="auth-email">Email</label>
+        <input id="auth-email" type="email" autocomplete="email" placeholder="you@example.com" required>
+        <label for="auth-password">Password</label>
+        <input id="auth-password" type="password" autocomplete="current-password" minlength="6" placeholder="At least 6 characters" required>
+        <div class="row">
+          <button type="submit" id="auth-submit">Sign in</button>
+          <button type="button" class="secondary" id="auth-switch">Create account</button>
+        </div>
+      </form>
+      <p class="muted hint" id="auth-message" role="status"></p>
+      <div id="account-user" hidden>
+        <p><strong id="account-name"></strong></p>
+        <p class="muted" id="account-email"></p>
+        <div class="row"><button type="button" class="secondary" id="sign-out">Sign out</button></div>
+      </div>
+    </section>
+
+    <section class="side-panel" id="side-branches" hidden>
+      <h3>Branches</h3>
+      <p class="muted">Use a branch for each channel, series or project. Every branch has its own videos, calendar and insights.</p>
+      <form id="branch-form">
+        <label for="branch-name">New branch name</label>
+        <input id="branch-name" type="text" placeholder="e.g. Tech reviews" required>
+        <label for="branch-description">What is it for? (optional)</label>
+        <input id="branch-description" type="text" placeholder="e.g. Weekly gadget videos">
+        <div class="row"><button type="submit">Create branch</button></div>
+      </form>
+      <div id="branch-list"></div>
+    </section>
+
+    <section class="side-panel" id="side-info" hidden>
+      <h3>Info</h3>
+      <div id="info-list"></div>
+    </section>
+  </aside>
 
   <main class="page-shell">
     <section class="hero">
@@ -66,7 +121,7 @@
       <p class="muted hint" id="quick-preview">End with a day (today, friday, in 3 days), and use !high, !medium, !low or #tag.</p>
 
       <div class="section-header">
-        <h2>Your videos</h2>
+        <h2>Your videos <span class="branch-name" id="current-branch"></span></h2>
         <div class="views">
           <button type="button" class="secondary" id="board-view">Board</button>
           <button type="button" class="secondary" id="list-view">List</button>
@@ -213,6 +268,7 @@
 
   <div id="toasts" role="status"></div>
 
-  <script src="app.js?v=6"></script>
+  <script src="config.js?v=9"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>

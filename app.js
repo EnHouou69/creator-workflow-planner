@@ -144,23 +144,77 @@ function showMessage(text) {
   $("message").textContent = text;
 }
 
-function loadIdeas() {
+// ---------- Branches ----------
+
+const BRANCH_KEY = "creondeaBranches";
+const ACTIVE_BRANCH_KEY = "creondeaActiveBranch";
+const ideasKey = branchId => `${STORAGE_KEY}:${branchId}`;
+
+function makeBranchId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function saveBranchesList(list) {
+  try {
+    localStorage.setItem(BRANCH_KEY, JSON.stringify(list));
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+function loadBranches() {
   let stored = null;
   try {
-    stored = localStorage.getItem(STORAGE_KEY);
+    stored = JSON.parse(localStorage.getItem(BRANCH_KEY) || "null");
+  } catch (error) {
+    stored = null;
+  }
+  const list = Array.isArray(stored) ? stored
+    .filter(branch => branch && typeof branch === "object" && branch.id)
+    .map(branch => ({
+      id: String(branch.id), name: String(branch.name || "Untitled branch"),
+      description: String(branch.description || ""), owner: branch.owner ? String(branch.owner) : ""
+    }))
+    : [];
+  if (list.length) return list;
+
+  // First visit: make one branch and move ideas saved by older versions into it
+  const branch = { id: makeBranchId(), name: "My channel", description: "My main videos", owner: "" };
+  try {
+    const old = localStorage.getItem(STORAGE_KEY);
+    if (old) {
+      localStorage.setItem(ideasKey(branch.id), old);
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch (error) {
+    console.error(error);
+  }
+  saveBranchesList([branch]);
+  return [branch];
+}
+
+function loadIdeas(branchId) {
+  let stored = null;
+  try {
+    stored = localStorage.getItem(ideasKey(branchId));
     return stored ? parseIdeas(stored) : [];
   } catch (error) {
     console.error(error);
     // Keep a copy of unreadable data before anything overwrites it
-    if (stored) saveSetting(STORAGE_KEY + "-unreadable", stored);
+    if (stored) saveSetting(ideasKey(branchId) + "-unreadable", stored);
     showMessage("Saved ideas could not be loaded.");
     return [];
   }
 }
 
-function saveIdeas() {
+function saveIdeasLocal() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(ideas));
+    localStorage.setItem(ideasKey(activeBranchId), JSON.stringify(ideas));
     showMessage("");
   } catch (error) {
     console.error(error);
@@ -168,9 +222,348 @@ function saveIdeas() {
   }
 }
 
+function saveIdeas() {
+  saveIdeasLocal();
+  if (CLOUD.user) queueCloudSave();
+}
+
+function activeBranch() {
+  return branches.find(branch => branch.id === activeBranchId) || branches[0];
+}
+
+// ---------- Accounts (Supabase) ----------
+
+const CLOUD = { client: null, user: null, status: "off", message: "" };
+let authMode = "signin";
+let cloudTimer = 0;
+let cloudDirty = false;
+let cloudSaving = Promise.resolve(); // saves run one at a time
+let sessionUserId; // undefined until the first session check
+
+// Reads config.js. Returns null when accounts are not set up.
+async function getClient() {
+  const config = window.CREONDEA_CONFIG || {};
+  const url = String(config.supabaseUrl || "").trim();
+  const key = String(config.supabaseAnonKey || "").trim();
+  if (!/^https?:\/\/[^\s]+$/i.test(url) || !key) return null;
+  if (!CLOUD.client) {
+    // The Supabase library loads from a free public CDN, so the site needs no build step
+    const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
+    CLOUD.client = createClient(url, key);
+  }
+  return CLOUD.client;
+}
+
+async function initCloud() {
+  try {
+    const client = await getClient();
+    if (!client) {
+      CLOUD.status = "off";
+      return;
+    }
+    CLOUD.status = "on";
+    client.auth.onAuthStateChange((event, session) => {
+      // Run after this callback so Supabase can finish its own work first
+      setTimeout(() => handleSession(session), 0);
+    });
+    const { data } = await client.auth.getSession();
+    await handleSession(data.session);
+  } catch (error) {
+    console.error(error);
+    CLOUD.status = "error";
+    CLOUD.message = "Could not reach the account service. Check your internet connection and reload.";
+  } finally {
+    renderAccountPanel();
+    renderInfo();
+  }
+}
+
+async function handleSession(session) {
+  const user = session ? session.user : null;
+  const nextId = user ? user.id : null;
+  if (nextId === sessionUserId) return;
+  sessionUserId = nextId;
+  CLOUD.user = user;
+  if (user) {
+    // If loading fails, the next session check tries again
+    if (!(await pullCloudData()) && sessionUserId === nextId) sessionUserId = undefined;
+  } else {
+    cloudDirty = false;
+  }
+  renderAccountPanel();
+  renderInfo();
+}
+
+async function loadIdeasFromCloud(branchId) {
+  const { data, error } = await CLOUD.client.from("ideas")
+    .select("data").eq("branch_id", branchId).eq("user_id", CLOUD.user.id);
+  if (error) throw error;
+  ideas = (data || []).map((row, index) => normalise(row.data || {}, index));
+  saveIdeasLocal();
+}
+
+// Saves one branch and all its videos to the signed-in account
+async function pushBranchData(branch, list) {
+  const userId = CLOUD.user.id;
+  const { error: branchError } = await CLOUD.client.from("branches").upsert({
+    id: branch.id, user_id: userId, name: branch.name, description: branch.description
+  });
+  if (branchError) throw branchError;
+
+  // Save the videos first, then remove ones that are no longer in the list
+  if (list.length) {
+    const rows = list.map(idea => ({ user_id: userId, branch_id: branch.id, id: idea.id, data: idea }));
+    const { error: upsertError } = await CLOUD.client.from("ideas").upsert(rows);
+    if (upsertError) throw upsertError;
+  }
+  let remove = CLOUD.client.from("ideas").delete().eq("branch_id", branch.id).eq("user_id", userId);
+  if (list.length) remove = remove.not("id", "in", `(${list.map(idea => idea.id).join(",")})`);
+  const { error: deleteError } = await remove;
+  if (deleteError) throw deleteError;
+}
+
+async function pushBranchToCloud() {
+  const branch = activeBranch();
+  if (!CLOUD.user || !branch) return;
+  try {
+    await pushBranchData(branch, ideas);
+    CLOUD.message = "";
+  } catch (error) {
+    console.error(error);
+    CLOUD.message = "Could not save to your account. " + (error.message || "Please try again.");
+  }
+  renderInfo();
+}
+
+function queueCloudSave() {
+  cloudDirty = true;
+  clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(flushCloud, 700);
+}
+
+// Saves pending changes now. Saves run one at a time, so they cannot mix.
+async function flushCloud() {
+  clearTimeout(cloudTimer);
+  cloudTimer = 0;
+  cloudSaving = cloudSaving.then(async () => {
+    if (!cloudDirty || !CLOUD.user) return;
+    cloudDirty = false;
+    await pushBranchToCloud();
+  });
+  await cloudSaving;
+}
+
+// Loads the account's branches and videos. Returns true on success.
+async function pullCloudData() {
+  CLOUD.message = "";
+  const userId = CLOUD.user.id;
+  try {
+    const { data, error } = await CLOUD.client.from("branches")
+      .select("id, name, description").order("created_at", { ascending: true });
+    if (error) throw error;
+    const list = (data || []).map(branch => ({
+      id: String(branch.id), name: String(branch.name || "Untitled branch"),
+      description: String(branch.description || ""), owner: userId
+    }));
+    const cloudIds = new Set(list.map(branch => branch.id));
+
+    // Branches with videos made on this device while signed out join the account.
+    // Branches that belong to another account are not uploaded.
+    for (const branch of branches) {
+      if (cloudIds.has(branch.id) || (branch.owner && branch.owner !== userId)) continue;
+      const localIdeas = branch.id === activeBranchId ? ideas : loadIdeas(branch.id);
+      if (!localIdeas.length) continue;
+      branch.owner = userId;
+      list.push(branch);
+      await pushBranchData(branch, localIdeas);
+    }
+
+    if (!list.length) {
+      const branch = { id: makeBranchId(), name: "My channel", description: "My main videos", owner: userId };
+      list.push(branch);
+      await pushBranchData(branch, []);
+    }
+    if (CLOUD.user.id !== userId) return false; // signed out while loading
+
+    branches = list;
+    saveBranchesList(branches);
+    if (!branches.some(branch => branch.id === activeBranchId)) activeBranchId = branches[0].id;
+    saveSetting(ACTIVE_BRANCH_KEY, activeBranchId);
+    try {
+      await loadIdeasFromCloud(activeBranchId);
+    } catch (error) {
+      // Still show the branches, with the videos saved on this device
+      console.error(error);
+      ideas = loadIdeas(activeBranchId);
+      CLOUD.message = "Could not load videos from your account. Showing videos saved on this device.";
+    }
+    render();
+    renderBranchPanel();
+    return true;
+  } catch (error) {
+    console.error(error);
+    CLOUD.message = "Could not load your account data. " + (error.message || "Please try again.");
+    return false;
+  }
+}
+
+async function switchBranch(branchId) {
+  if (branchId === activeBranchId || !branches.some(branch => branch.id === branchId)) return;
+  await flushCloud();
+  activeBranchId = branchId;
+  saveSetting(ACTIVE_BRANCH_KEY, branchId);
+  ideas = loadIdeas(branchId);
+  if (CLOUD.user) {
+    try {
+      await loadIdeasFromCloud(branchId);
+    } catch (error) {
+      console.error(error);
+      CLOUD.message = "Could not load this branch from your account. Showing videos saved on this device.";
+    }
+  }
+  render();
+  renderBranchPanel();
+  renderInfo();
+}
+
+async function createBranch(name, description) {
+  const branch = { id: makeBranchId(), name, description, owner: CLOUD.user ? CLOUD.user.id : "" };
+  branches.push(branch);
+  saveBranchesList(branches);
+  if (CLOUD.user) {
+    try {
+      const { error } = await CLOUD.client.from("branches")
+        .insert({ id: branch.id, user_id: CLOUD.user.id, name, description });
+      if (error) throw error;
+    } catch (error) {
+      console.error(error);
+      CLOUD.message = "The branch is on this device only. " + (error.message || "");
+    }
+  }
+  await switchBranch(branch.id);
+  toast(`Branch "${name}" created`);
+}
+
+async function updateBranch(branch) {
+  saveBranchesList(branches);
+  if (CLOUD.user) {
+    try {
+      const { error } = await CLOUD.client.from("branches")
+        .update({ name: branch.name, description: branch.description })
+        .eq("id", branch.id).eq("user_id", CLOUD.user.id);
+      if (error) throw error;
+    } catch (error) {
+      console.error(error);
+      CLOUD.message = "The name change is on this device only. " + (error.message || "");
+    }
+  }
+  renderBranchIndicator();
+  renderBranchPanel();
+  renderInfo();
+}
+
+async function deleteBranch(branch) {
+  if (branches.length <= 1) return;
+  if (!confirm(`Delete the branch "${branch.name}" and all its videos?`)) return;
+  // Do not upload the branch that is about to be deleted, and finish any save first
+  if (branch.id === activeBranchId) cloudDirty = false;
+  await flushCloud();
+  if (CLOUD.user && branch.owner === CLOUD.user.id) {
+    try {
+      const { error } = await CLOUD.client.from("branches").delete()
+        .eq("id", branch.id).eq("user_id", CLOUD.user.id);
+      if (error) throw error;
+    } catch (error) {
+      console.error(error);
+      CLOUD.message = "Could not delete the branch from your account. " + (error.message || "");
+      renderInfo();
+      return;
+    }
+  }
+  branches = branches.filter(item => item.id !== branch.id);
+  saveBranchesList(branches);
+  try {
+    localStorage.removeItem(ideasKey(branch.id));
+  } catch (error) {
+    console.error(error);
+  }
+  if (branch.id === activeBranchId) await switchBranch(branches[0].id);
+  renderBranchPanel();
+  renderInfo();
+  toast(`Branch "${branch.name}" deleted`);
+}
+
+function friendlyAuthError(message) {
+  const text = String(message || "");
+  if (/invalid login credentials/i.test(text)) return "That email or password is not correct.";
+  if (/already registered|already exists/i.test(text)) return "An account with this email already exists. Sign in instead.";
+  if (/at least 6 characters|password should be/i.test(text)) return "Use a password with at least 6 characters.";
+  if (/not confirmed|confirm/i.test(text)) return "Confirm your email first, then sign in. Check your inbox and spam folder.";
+  if (/rate limit|too many/i.test(text)) return "Too many tries. Wait a minute and try again.";
+  if (/fetch|network|connect/i.test(text)) return "Could not reach the account service. Check your internet connection.";
+  return text || "Something went wrong. Please try again.";
+}
+
+async function submitAuth(event) {
+  event.preventDefault();
+  const signup = authMode === "signup";
+  const email = $("auth-email").value.trim();
+  const password = $("auth-password").value;
+  const name = $("auth-name").value.trim();
+  if (!email || !password) return;
+  if (signup && password.length < 6) {
+    $("auth-message").textContent = "Use a password with at least 6 characters.";
+    return;
+  }
+  const button = $("auth-submit");
+  button.disabled = true;
+  $("auth-message").textContent = signup ? "Creating your account..." : "Signing in...";
+  try {
+    const client = await getClient();
+    if (!client) throw new Error("Accounts are not set up yet.");
+    if (signup) {
+      const { data, error } = await client.auth.signUp({
+        email, password,
+        options: { data: { name }, emailRedirectTo: window.location.href.split("#")[0] }
+      });
+      if (error) throw error;
+      $("auth-message").textContent = data.session
+        ? "Account created. You are signed in."
+        : "Account created. Check your email to confirm it, then sign in.";
+    } else {
+      const { error } = await client.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      $("auth-message").textContent = "Signed in.";
+    }
+    $("auth-form").reset();
+  } catch (error) {
+    console.error(error);
+    $("auth-message").textContent = friendlyAuthError(error.message);
+  }
+  button.disabled = false;
+  renderAccountPanel(true);
+}
+
+async function signOut() {
+  if (!CLOUD.client) return;
+  await flushCloud();
+  const { error } = await CLOUD.client.auth.signOut();
+  if (error) {
+    console.error(error);
+    CLOUD.message = friendlyAuthError(error.message);
+    $("auth-message").textContent = CLOUD.message;
+    renderInfo();
+    return;
+  }
+  toast("Signed out");
+}
+
 // ---------- State ----------
 
-let ideas = loadIdeas();
+let branches = loadBranches();
+let activeBranchId = readSetting(ACTIVE_BRANCH_KEY, "");
+if (!branches.some(branch => branch.id === activeBranchId)) activeBranchId = branches[0].id;
+let ideas = loadIdeas(activeBranchId);
 let editingId = null;
 let openedValues = "";
 let view = readSetting("creatorView", "board");
@@ -320,6 +713,7 @@ function draggable(element, type, id) {
 // ---------- Display ----------
 
 function render() {
+  renderBranchIndicator();
   renderCounts();
   renderNextUpload();
   renderTagFilter();
@@ -327,6 +721,125 @@ function render() {
   renderCalendar();
   renderFocusVideos();
   renderInsights();
+}
+
+function renderBranchIndicator() {
+  const branch = activeBranch();
+  $("current-branch").textContent = branch ? branch.name : "";
+}
+
+function renderAccountPanel(keepMessage) {
+  const off = CLOUD.status !== "on";
+  const user = CLOUD.user;
+  $("auth-form").hidden = off || Boolean(user);
+  $("account-user").hidden = !user;
+  $("account-status").textContent = CLOUD.status === "error"
+    ? CLOUD.message
+    : off
+      ? "Accounts are not set up yet. Add your Supabase project URL and anon key to config.js, then reload. You can still use Creondea without an account."
+      : user
+      ? CLOUD.message || "You are signed in. Your branches and videos are saved to your account."
+      : "Sign in or create an account to keep your branches and videos safe on every device.";
+  if (user) {
+    const meta = user.user_metadata || {};
+    const name = meta.name || meta.full_name || "";
+    $("account-name").textContent = name;
+    $("account-name").hidden = !name;
+    $("account-email").textContent = user.email || "";
+  }
+  if (!keepMessage) $("auth-message").textContent = "";
+}
+
+function renderBranchPanel() {
+  const list = $("branch-list");
+  const rows = branches.map(branch => {
+    const row = make("div", "", "branch-row" + (branch.id === activeBranchId ? " active" : ""));
+    const nameButton = makeButton(branch.name, "branch-pick", () => switchBranch(branch.id));
+    if (branch.id === activeBranchId) nameButton.setAttribute("aria-current", "true");
+    row.append(nameButton);
+    if (branch.description) row.append(make("p", branch.description, "muted"));
+    const actions = make("div", "", "row");
+    actions.append(makeButton("Rename", "secondary small", () => {
+      const name = prompt("New branch name", branch.name);
+      if (name === null) return;
+      const trimmed = name.trim();
+      if (!trimmed || trimmed === branch.name) return;
+      branch.name = trimmed;
+      updateBranch(branch);
+    }));
+    if (branches.length > 1) actions.append(makeButton("Delete", "danger small", () => deleteBranch(branch)));
+    row.append(actions);
+    return row;
+  });
+  const title = make("h3", `Your branches (${branches.length})`, "side-subhead");
+  list.replaceChildren(title, ...rows);
+}
+
+function infoRow(label, value) {
+  const row = make("div", "", "info-row");
+  row.append(make("span", label, "muted"), make("span", value));
+  return row;
+}
+
+function renderInfo() {
+  const rows = [
+    infoRow("App", "Creondea · Creative workflow"),
+    infoRow("Version", "1.1")
+  ];
+  if (CLOUD.user) {
+    const meta = CLOUD.user.user_metadata || {};
+    if (meta.name) rows.push(infoRow("Name", String(meta.name)));
+    rows.push(infoRow("Account", CLOUD.user.email || "Signed in"));
+    if (CLOUD.user.created_at) {
+      rows.push(infoRow("Member since", shortDate(CLOUD.user.created_at.slice(0, 10), { year: "numeric", month: "short", day: "numeric" })));
+    }
+  } else {
+    const account = CLOUD.status === "on" ? "Not signed in" : CLOUD.status === "error" ? "Service unavailable" : "Not set up";
+    rows.push(infoRow("Account", account));
+  }
+  rows.push(
+    infoRow("Where data is saved", CLOUD.user ? "In this browser and in your account" : "In this browser only"),
+    infoRow("Current branch", activeBranch() ? activeBranch().name : "None"),
+    infoRow("Branches", String(branches.length)),
+    infoRow("Videos in this branch", String(ideas.length))
+  );
+  const list = $("info-list");
+  list.replaceChildren(...rows);
+  if (CLOUD.message) list.append(make("p", CLOUD.message, "muted info-note"));
+}
+
+const SIDE_TABS = ["accounts", "branches", "info"];
+let sideTab = readSetting("creondeaSideTab", "accounts");
+
+function showSideTab(name) {
+  sideTab = SIDE_TABS.includes(name) ? name : "accounts";
+  saveSetting("creondeaSideTab", sideTab);
+  document.querySelectorAll("[data-side]").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.side === sideTab));
+    $("side-" + button.dataset.side).hidden = button.dataset.side !== sideTab;
+  });
+}
+
+function setSidebar(open) {
+  $("sidebar").hidden = !open;
+  $("sidebar-scrim").hidden = !open;
+  $("sidebar-toggle").setAttribute("aria-expanded", String(open));
+  if (open) {
+    renderAccountPanel();
+    renderBranchPanel();
+    renderInfo();
+  }
+}
+
+function setAuthMode(mode) {
+  authMode = mode === "signup" ? "signup" : "signin";
+  const signup = authMode === "signup";
+  $("auth-name").hidden = !signup;
+  $("auth-name-label").hidden = !signup;
+  $("auth-submit").textContent = signup ? "Create account" : "Sign in";
+  $("auth-switch").textContent = signup ? "I already have an account" : "Create account";
+  $("auth-password").autocomplete = signup ? "new-password" : "current-password";
+  $("auth-message").textContent = "";
 }
 
 function showTab(name) {
@@ -1016,9 +1529,17 @@ window.addEventListener("beforeunload", event => {
 });
 // Keep two open tabs from overwriting each other
 window.addEventListener("storage", event => {
-  if (event.key !== STORAGE_KEY) return;
-  ideas = loadIdeas();
-  render();
+  if (event.key === BRANCH_KEY) {
+    branches = loadBranches();
+    if (!branches.some(branch => branch.id === activeBranchId)) activeBranchId = branches[0].id;
+    ideas = loadIdeas(activeBranchId);
+    render();
+    renderBranchPanel();
+    renderInfo();
+  } else if (event.key === ideasKey(activeBranchId)) {
+    ideas = loadIdeas(activeBranchId);
+    render();
+  }
 });
 
 $("template-button").addEventListener("click", insertTemplate);
@@ -1030,6 +1551,27 @@ $("new-step").addEventListener("keydown", event => {
 });
 $("edit-links").addEventListener("input", renderLinks);
 $("edit-script").addEventListener("input", renderWordCount);
+
+$("sidebar-toggle").addEventListener("click", () => setSidebar($("sidebar").hidden));
+$("sidebar-close").addEventListener("click", () => setSidebar(false));
+$("sidebar-scrim").addEventListener("click", () => setSidebar(false));
+document.querySelectorAll("[data-side]").forEach(button =>
+  button.addEventListener("click", () => showSideTab(button.dataset.side)));
+$("auth-form").addEventListener("submit", submitAuth);
+$("auth-switch").addEventListener("click", () => setAuthMode(authMode === "signup" ? "signin" : "signup"));
+$("sign-out").addEventListener("click", signOut);
+// Save pending changes when the page is hidden or closed
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushCloud();
+});
+$("branch-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const name = $("branch-name").value.trim();
+  if (!name) return;
+  const description = $("branch-description").value.trim();
+  $("branch-form").reset();
+  await createBranch(name, description);
+});
 
 $("new-button").addEventListener("click", () => openAdder());
 $("add-cancel").addEventListener("click", () => $("adder").close());
@@ -1103,6 +1645,10 @@ $("focus-video").addEventListener("change", () => {
 // Keyboard shortcuts
 document.addEventListener("keydown", event => {
   if (document.querySelector("dialog[open]")) return;
+  if (event.key === "Escape" && !$("sidebar").hidden) {
+    setSidebar(false);
+    return;
+  }
   const key = event.key.toLowerCase();
   const search = (event.ctrlKey || event.metaKey) && key === "k";
   if (!search) {
@@ -1143,6 +1689,11 @@ Object.keys(TEMPLATES).forEach(name => {
 $("new-button").disabled = false;
 setTheme(readSetting("creatorTheme", "dark"));
 showTab(tab);
+showSideTab(sideTab);
 render();
+renderAccountPanel();
+renderBranchPanel();
+renderInfo();
 tick();
 setInterval(tick, 500);
+initCloud();
