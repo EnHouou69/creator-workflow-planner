@@ -35,6 +35,8 @@ Accounts and syncing use [Supabase](https://supabase.com), a free hosted backend
 3. Open **Project Settings → API** (or **API Keys**) and copy the **Project URL** and the **anon public** key. In newer projects this key is called the **publishable** key.
 4. Paste both values into `config.js` and reload the site.
 5. Optional: in **Authentication → Sign In / Providers → Email**, turn off *Confirm email* if you want new accounts to sign in right away. Keep it on for real use.
+6. In **Authentication → URL Configuration**, set **Site URL** to your site address, and add the same address to **Redirect URLs**. The *Forgot password?* link only works for addresses on that list.
+7. Optional: in **Authentication → Email Templates**, open **Reset password** and check that the link uses `{{ .ConfirmationURL }}`. Then the user returns to your site to type a new password.
 
 ```sql
 -- Creondea: account data for branches, videos, habits and countdowns
@@ -101,6 +103,7 @@ How it works:
 
 - **Signed out:** branches, videos, habits and countdowns stay in this browser only.
 - **Sign up or sign in:** the account's branches, videos, habits and countdowns load from Supabase. Branches with local data made while signed out are added to the account. Branches that belong to a different account stay out.
+- **Forgot password:** the user enters their email and gets a reset link. The link opens this site, asks for a new password, and saves it to the account.
 - **Saving changes:** adding, editing or deleting a video, habit or countdown saves it to this browser and then to your account. Deleting a branch deletes its saved account data too.
 - **Branches:** each branch keeps its own videos, habits, countdowns, calendar and insights. Switching a branch loads its data from the account.
 - **Info:** shows the account, where data is saved, and how many branches, videos, habits and countdowns you have.

@@ -54,6 +54,17 @@
           <button type="submit" id="auth-submit">Sign in</button>
           <button type="button" class="secondary" id="auth-switch">Create account</button>
         </div>
+        <div class="row">
+          <button type="button" class="secondary small" id="auth-forgot">Forgot password?</button>
+        </div>
+      </form>
+      <form id="recover-form" hidden>
+        <p class="muted">Enter a new password for your account.</p>
+        <label for="recover-password">New password</label>
+        <input id="recover-password" type="password" autocomplete="new-password" minlength="6" placeholder="At least 6 characters" required>
+        <label for="recover-password2">Repeat new password</label>
+        <input id="recover-password2" type="password" autocomplete="new-password" minlength="6" placeholder="Same password again" required>
+        <div class="row"><button type="submit" id="recover-submit">Save new password</button></div>
       </form>
       <p class="muted hint" id="auth-message" role="status"></p>
       <div id="account-user" hidden>
