@@ -264,7 +264,16 @@ async function initCloud() {
     CLOUD.status = "on";
     client.auth.onAuthStateChange((event, session) => {
       // Run after this callback so Supabase can finish its own work first
-      setTimeout(() => handleSession(session), 0);
+      setTimeout(() => {
+        if (event === "PASSWORD_RECOVERY") {
+          // The user opened the reset link from their email
+          setAuthMode("recovery");
+          showSideTab("accounts");
+          setSidebar(true);
+          $("recover-password").focus();
+        }
+        handleSession(session);
+      }, 0);
     });
     const { data } = await client.auth.getSession();
     await handleSession(data.session);
@@ -499,6 +508,8 @@ function friendlyAuthError(message) {
   if (/already registered|already exists/i.test(text)) return "An account with this email already exists. Sign in instead.";
   if (/at least 6 characters|password should be/i.test(text)) return "Use a password with at least 6 characters.";
   if (/not confirmed|confirm/i.test(text)) return "Confirm your email first, then sign in. Check your inbox and spam folder.";
+  if (/should be different|different from the (old|previous)/i.test(text)) return "Use a new password that is different from the old one.";
+  if (/expired|invalid.*token|otp/i.test(text)) return "This reset link is old or not valid. Ask for a new link.";
   if (/rate limit|too many/i.test(text)) return "Too many tries. Wait a minute and try again.";
   if (/fetch|network|connect/i.test(text)) return "Could not reach the account service. Check your internet connection.";
   return text || "Something went wrong. Please try again.";
@@ -507,21 +518,29 @@ function friendlyAuthError(message) {
 async function submitAuth(event) {
   event.preventDefault();
   const signup = authMode === "signup";
+  const reset = authMode === "reset";
   const email = $("auth-email").value.trim();
   const password = $("auth-password").value;
   const name = $("auth-name").value.trim();
-  if (!email || !password) return;
+  if (!email || (!reset && !password)) return;
   if (signup && password.length < 6) {
     $("auth-message").textContent = "Use a password with at least 6 characters.";
     return;
   }
   const button = $("auth-submit");
   button.disabled = true;
-  $("auth-message").textContent = signup ? "Creating your account..." : "Signing in...";
+  $("auth-message").textContent = signup ? "Creating your account..." : reset ? "Sending reset link..." : "Signing in...";
   try {
     const client = await getClient();
     if (!client) throw new Error("Accounts are not set up yet.");
-    if (signup) {
+    if (reset) {
+      // Supabase sends the email. The link comes back to this page as a recovery session.
+      const { error } = await client.auth.resetPasswordForEmail(email, {
+        redirectTo: window.location.href.split("#")[0]
+      });
+      if (error) throw error;
+      $("auth-message").textContent = "If an account exists for that email, a reset link is on its way. Check your inbox and spam folder.";
+    } else if (signup) {
       const { data, error } = await client.auth.signUp({
         email, password,
         options: { data: { name }, emailRedirectTo: window.location.href.split("#")[0] }
@@ -535,7 +554,38 @@ async function submitAuth(event) {
       if (error) throw error;
       $("auth-message").textContent = "Signed in.";
     }
-    $("auth-form").reset();
+    if (!reset) $("auth-form").reset();
+  } catch (error) {
+    console.error(error);
+    $("auth-message").textContent = friendlyAuthError(error.message);
+  }
+  button.disabled = false;
+  renderAccountPanel(true);
+}
+
+async function submitRecovery(event) {
+  event.preventDefault();
+  const password = $("recover-password").value;
+  const repeat = $("recover-password2").value;
+  if (password.length < 6) {
+    $("auth-message").textContent = "Use a password with at least 6 characters.";
+    return;
+  }
+  if (password !== repeat) {
+    $("auth-message").textContent = "The two passwords are not the same.";
+    return;
+  }
+  const button = $("recover-submit");
+  button.disabled = true;
+  $("auth-message").textContent = "Saving your new password...";
+  try {
+    const client = await getClient();
+    if (!client) throw new Error("Accounts are not set up yet.");
+    const { error } = await client.auth.updateUser({ password });
+    if (error) throw error;
+    $("recover-form").reset();
+    setAuthMode("signin");
+    $("auth-message").textContent = "Password updated. You are signed in.";
   } catch (error) {
     console.error(error);
     $("auth-message").textContent = friendlyAuthError(error.message);
@@ -731,8 +781,10 @@ function renderBranchIndicator() {
 function renderAccountPanel(keepMessage) {
   const off = CLOUD.status !== "on";
   const user = CLOUD.user;
-  $("auth-form").hidden = off || Boolean(user);
-  $("account-user").hidden = !user;
+  const recovery = authMode === "recovery";
+  $("auth-form").hidden = off || Boolean(user) || recovery;
+  $("recover-form").hidden = authMode !== "recovery";
+  $("account-user").hidden = !user || recovery;
   $("account-status").textContent = CLOUD.status === "error"
     ? CLOUD.message
     : off
@@ -747,7 +799,9 @@ function renderAccountPanel(keepMessage) {
     $("account-name").hidden = !name;
     $("account-email").textContent = user.email || "";
   }
-  if (!keepMessage) $("auth-message").textContent = "";
+  if (!keepMessage) {
+    $("auth-message").textContent = authMode === "recovery" ? "Enter a new password for your account." : "";
+  }
 }
 
 function renderBranchPanel() {
@@ -832,14 +886,19 @@ function setSidebar(open) {
 }
 
 function setAuthMode(mode) {
-  authMode = mode === "signup" ? "signup" : "signin";
+  authMode = ["signup", "reset", "recovery"].includes(mode) ? mode : "signin";
   const signup = authMode === "signup";
+  const reset = authMode === "reset";
   $("auth-name").hidden = !signup;
   $("auth-name-label").hidden = !signup;
-  $("auth-submit").textContent = signup ? "Create account" : "Sign in";
-  $("auth-switch").textContent = signup ? "I already have an account" : "Create account";
+  $("auth-password").hidden = reset;
+  $("auth-password").required = !reset;
   $("auth-password").autocomplete = signup ? "new-password" : "current-password";
-  $("auth-message").textContent = "";
+  $("auth-forgot").hidden = authMode !== "signin";
+  $("auth-submit").textContent = signup ? "Create account" : reset ? "Send reset link" : "Sign in";
+  $("auth-switch").textContent = authMode === "signin" ? "Create account" : reset ? "Back to sign in" : "I already have an account";
+  $("auth-message").textContent = authMode === "recovery" ? "Enter a new password for your account." : "";
+  renderAccountPanel(true);
 }
 
 function showTab(name) {
@@ -1558,7 +1617,9 @@ $("sidebar-scrim").addEventListener("click", () => setSidebar(false));
 document.querySelectorAll("[data-side]").forEach(button =>
   button.addEventListener("click", () => showSideTab(button.dataset.side)));
 $("auth-form").addEventListener("submit", submitAuth);
-$("auth-switch").addEventListener("click", () => setAuthMode(authMode === "signup" ? "signin" : "signup"));
+$("recover-form").addEventListener("submit", submitRecovery);
+$("auth-switch").addEventListener("click", () => setAuthMode(authMode === "signin" ? "signup" : "signin"));
+$("auth-forgot").addEventListener("click", () => setAuthMode("reset"));
 $("sign-out").addEventListener("click", signOut);
 // Save pending changes when the page is hidden or closed
 document.addEventListener("visibilitychange", () => {
