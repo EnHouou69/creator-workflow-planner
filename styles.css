@@ -439,6 +439,16 @@ kbd { padding: 1px 7px; border: 1px solid var(--border); border-radius: 6px; bac
 .info-row { display: grid; gap: 2px; padding: 10px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .info-row .muted { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
 .info-note { margin-top: 12px; color: var(--danger); }
+.sync-box { display: grid; gap: 6px; margin-top: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--field); overflow-wrap: anywhere; }
+.sync-head { display: flex; align-items: center; gap: 8px; }
+.sync-dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--muted); }
+.sync-box[data-state="ok"] .sync-dot { background: #63e6a8; box-shadow: 0 0 0 3px rgba(99, 230, 168, 0.16); }
+.sync-box[data-state="busy"] .sync-dot, .sync-box[data-state="waiting"] .sync-dot { background: var(--accent); animation: sync-pulse 1s infinite; }
+.sync-box[data-state="error"] .sync-dot { background: var(--danger); box-shadow: 0 0 0 3px rgba(255, 180, 196, 0.16); }
+@keyframes sync-pulse { 50% { opacity: 0.35; } }
+.sync-last { margin: 0; }
+.sync-error { color: var(--danger); font-size: 14px; }
+.sync-box .row { margin-top: 2px; }
 .branch-name { margin-left: 6px; color: var(--accent); font-size: 0.8em; font-weight: 600; }
 :root[data-theme="light"] .branch-pick { background: none; }
 

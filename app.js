@@ -182,13 +182,14 @@ function loadBranches() {
     .filter(branch => branch && typeof branch === "object" && branch.id)
     .map(branch => ({
       id: String(branch.id), name: String(branch.name || "Untitled branch"),
-      description: String(branch.description || ""), owner: branch.owner ? String(branch.owner) : ""
+      description: String(branch.description || ""), owner: branch.owner ? String(branch.owner) : "",
+      cloud: branch.cloud === true
     }))
     : [];
   if (list.length) return list;
 
   // First visit: make one branch and move ideas saved by older versions into it
-  const branch = { id: makeBranchId(), name: "My channel", description: "My main videos", owner: "" };
+  const branch = { id: makeBranchId(), name: "My channel", description: "My main videos", owner: "", cloud: false };
   try {
     const old = localStorage.getItem(STORAGE_KEY);
     if (old) {
@@ -315,9 +316,65 @@ function saveCountdowns() {
 const CLOUD = { client: null, user: null, status: "off", message: "" };
 let authMode = "signin";
 let cloudTimer = 0;
-let cloudDirty = false;
-let cloudSaving = Promise.resolve(); // saves run one at a time
+let cloudRetryTimer = 0;
+let cloudRetryDelay = 0;
+let cloudQueue = Promise.resolve(); // sync work runs one task at a time
+let cloudPushing = false;
+let cloudRefreshing = false;
+let pendingSync = new Set(); // branch ids with changes that are not in the account yet
+let lastSync = null; // { userId, at }
+let syncError = "";
+let syncErrorKind = "";
+let saveErrorNotified = false;
+let dataVersion = 0; // goes up when local data changes during a sync
+let lastAutoRefresh = 0;
 let sessionUserId; // undefined until the first session check
+const PENDING_SYNC_KEY = "creondeaPendingSync";
+const LAST_SYNC_KEY = "creondeaLastSync";
+
+function loadPendingSync() {
+  try {
+    const list = JSON.parse(localStorage.getItem(PENDING_SYNC_KEY) || "[]");
+    return new Set(Array.isArray(list) ? list.map(String) : []);
+  } catch (error) {
+    return new Set();
+  }
+}
+
+function savePendingSync() {
+  try {
+    localStorage.setItem(PENDING_SYNC_KEY, JSON.stringify([...pendingSync]));
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+function loadLastSync() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAST_SYNC_KEY) || "null");
+    return saved && saved.userId && Number(saved.at) ? saved : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function saveLastSync() {
+  try {
+    if (lastSync) localStorage.setItem(LAST_SYNC_KEY, JSON.stringify(lastSync));
+    else localStorage.removeItem(LAST_SYNC_KEY);
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+pendingSync = loadPendingSync();
+lastSync = loadLastSync();
+
+function queueCloudTask(task) {
+  const run = cloudQueue.then(task, task);
+  cloudQueue = run.catch(() => {});
+  return run;
+}
 
 // Reads config.js. Returns null when accounts are not set up.
 async function getClient() {
@@ -372,11 +429,18 @@ async function handleSession(session) {
   if (nextId === sessionUserId) return;
   sessionUserId = nextId;
   CLOUD.user = user;
+  CLOUD.message = "";
+  clearTimeout(cloudRetryTimer);
+  cloudRetryTimer = 0;
+  cloudRetryDelay = 0;
+  syncError = "";
+  syncErrorKind = "";
+  saveErrorNotified = false;
   if (user) {
-    // If loading fails, the next session check tries again
-    if (!(await pullCloudData()) && sessionUserId === nextId) sessionUserId = undefined;
-  } else {
-    cloudDirty = false;
+    lastSync = loadLastSync();
+    if (!lastSync || lastSync.userId !== user.id) lastSync = null;
+    // If loading fails, the next session check or auto-refresh tries again
+    if (!(await refreshCloud({ initial: true })) && sessionUserId === nextId) sessionUserId = undefined;
   }
   renderAccountPanel();
   renderInfo();
@@ -389,30 +453,33 @@ async function fetchCloudList(table, branchId, userId) {
   return (data || []).map(row => row.data || {});
 }
 
-// These loaders skip the result if the branch or account changed while loading
-async function loadIdeasFromCloud(branchId) {
+// These loaders skip the result if the branch, account or local data changed while loading
+async function loadIdeasFromCloud(branchId, version = dataVersion) {
   const userId = CLOUD.user.id;
   const list = (await fetchCloudList("ideas", branchId, userId)).map(normalise);
-  if (branchId !== activeBranchId || !CLOUD.user || CLOUD.user.id !== userId) return;
+  if (branchId !== activeBranchId || !CLOUD.user || CLOUD.user.id !== userId || dataVersion !== version) return false;
   ideas = list;
   saveIdeasLocal();
+  return true;
 }
 
-async function loadHabitsFromCloud(branchId) {
+async function loadHabitsFromCloud(branchId, version = dataVersion) {
   const userId = CLOUD.user.id;
   const list = (await fetchCloudList("habits", branchId, userId)).map(normaliseHabit);
-  if (branchId !== activeBranchId || !CLOUD.user || CLOUD.user.id !== userId) return;
+  if (branchId !== activeBranchId || !CLOUD.user || CLOUD.user.id !== userId || dataVersion !== version) return false;
   habits = list;
   saveHabitsLocal();
+  return true;
 }
 
-async function loadCountdownsFromCloud(branchId) {
+async function loadCountdownsFromCloud(branchId, version = dataVersion) {
   const userId = CLOUD.user.id;
   const list = (await fetchCloudList("countdowns", branchId, userId))
     .map(normaliseCountdown).filter(item => item.date);
-  if (branchId !== activeBranchId || !CLOUD.user || CLOUD.user.id !== userId) return;
+  if (branchId !== activeBranchId || !CLOUD.user || CLOUD.user.id !== userId || dataVersion !== version) return false;
   countdowns = list;
   saveCountdownsLocal();
+  return true;
 }
 
 // Saves one table's rows for a branch, then removes rows that are no longer in the list
@@ -442,112 +509,370 @@ async function pushBranchData(branch, list, habitList = [], countdownList = []) 
   await pushBranchItems("countdowns", userId, branch.id, countdownList);
 }
 
-async function pushBranchToCloud() {
-  const branch = activeBranch();
-  if (!CLOUD.user || !branch) return;
-  try {
-    await pushBranchData(branch, ideas, habits, countdowns);
-    CLOUD.message = "";
-  } catch (error) {
-    console.error(error);
-    CLOUD.message = "Could not save to your account. " + (error.message || "Please try again.");
+function markSynced() {
+  if (!CLOUD.user) return;
+  lastSync = { userId: CLOUD.user.id, at: Date.now() };
+  saveLastSync();
+}
+
+function setSyncError(error, kind) {
+  console.error(error);
+  syncErrorKind = kind;
+  if (kind === "offline" || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    syncErrorKind = "offline";
+    syncError = "You are offline. Changes are saved in this browser and will sync when you are back online.";
+  } else if (kind === "save") {
+    syncError = "Could not save changes to your account. Changes are safe in this browser. Retrying soon.";
+  } else {
+    syncError = "Could not check for new changes from your account. Will try again soon.";
   }
+}
+
+function clearSyncError() {
+  syncError = "";
+  syncErrorKind = "";
+  saveErrorNotified = false;
+  cloudRetryDelay = 0;
+  clearTimeout(cloudRetryTimer);
+  cloudRetryTimer = 0;
+}
+
+function scheduleFlush(delay = 700) {
+  clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(() => { flushCloud(); }, delay);
+}
+
+function scheduleSyncRetry() {
+  if (!CLOUD.user || cloudRetryTimer) return;
+  const delay = cloudRetryDelay || 5000;
+  cloudRetryTimer = setTimeout(async () => {
+    cloudRetryTimer = 0;
+    cloudRetryDelay = Math.min(Math.max(delay * 2, 5000), 60000);
+    if (!CLOUD.user) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      scheduleSyncRetry();
+      return;
+    }
+    if (pendingSync.size) {
+      await flushCloud();
+    } else {
+      lastAutoRefresh = 0;
+      autoRefreshCloud();
+    }
+  }, delay);
+}
+
+function reportSaveFailure(error) {
+  setSyncError(error, "save");
+  scheduleSyncRetry();
+  if (!saveErrorNotified) {
+    saveErrorNotified = true;
+    toast(syncError);
+  }
+  renderAccountPanel();
   renderInfo();
 }
 
 function queueCloudSave() {
-  cloudDirty = true;
-  clearTimeout(cloudTimer);
-  cloudTimer = setTimeout(flushCloud, 700);
+  dataVersion++;
+  if (!CLOUD.user) return;
+  pendingSync.add(activeBranchId);
+  savePendingSync();
+  scheduleFlush(700);
+  renderAccountPanel();
+  renderInfo();
+}
+
+function listsForBranch(branchId) {
+  return branchId === activeBranchId
+    ? [ideas, habits, countdowns]
+    : [loadIdeas(branchId), loadHabits(branchId), loadCountdowns(branchId)];
+}
+
+function removeBranchLocalData(branchId) {
+  try {
+    localStorage.removeItem(ideasKey(branchId));
+    localStorage.removeItem(habitsKey(branchId));
+    localStorage.removeItem(countdownsKey(branchId));
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+// Saves every branch with pending changes. Runs only inside the cloud queue.
+async function flushPending() {
+  const userId = CLOUD.user && CLOUD.user.id;
+  if (!userId || !pendingSync.size) return true;
+  cloudPushing = true;
+  renderAccountPanel();
+  renderInfo();
+  let allOk = true;
+  let lastError = null;
+  let cancelled = false;
+  const ids = [...pendingSync];
+  for (const id of ids) {
+    const currentUserId = CLOUD.user && CLOUD.user.id;
+    if (!currentUserId || currentUserId !== userId) { cancelled = true; break; }
+    const branch = branches.find(item => item.id === id);
+    if (!branch) { pendingSync.delete(id); savePendingSync(); continue; }
+    if (branch.owner && branch.owner !== userId) { pendingSync.delete(id); savePendingSync(); continue; }
+    // Remove it first, so an edit made during the save marks this branch again
+    pendingSync.delete(id);
+    savePendingSync();
+    const [list, habitList, countdownList] = listsForBranch(id);
+    try {
+      if (branch.owner !== userId) {
+        branch.owner = userId;
+        saveBranchesList(branches);
+      }
+      await pushBranchData(branch, list, habitList, countdownList);
+      branch.cloud = true;
+      saveBranchesList(branches);
+      markSynced();
+    } catch (error) {
+      lastError = error;
+      allOk = false;
+      pendingSync.add(id);
+      savePendingSync();
+    }
+  }
+  cloudPushing = false;
+  if (!cancelled) {
+    if (!allOk) {
+      setSyncError(lastError || new Error("Save failed"), "save");
+      scheduleSyncRetry();
+      if (!saveErrorNotified) {
+        saveErrorNotified = true;
+        toast(syncError);
+      }
+    } else {
+      clearSyncError();
+      if (pendingSync.size) scheduleFlush(700);
+    }
+  }
+  renderAccountPanel();
+  renderInfo();
+  return !cancelled && allOk && !pendingSync.size;
 }
 
 // Saves pending changes now. Saves run one at a time, so they cannot mix.
-async function flushCloud() {
+function flushCloud() {
   clearTimeout(cloudTimer);
   cloudTimer = 0;
-  cloudSaving = cloudSaving.then(async () => {
-    if (!cloudDirty || !CLOUD.user) return;
-    cloudDirty = false;
-    await pushBranchToCloud();
+  return queueCloudTask(() => flushPending());
+}
+
+// Refreshes from the account, but only after pending local changes are saved.
+async function refreshCloud({ manual = false, initial = false } = {}) {
+  const userId = CLOUD.user && CLOUD.user.id;
+  if (!userId || !CLOUD.client) return false;
+  return queueCloudTask(async () => {
+    if (!CLOUD.user || CLOUD.user.id !== userId) return false;
+    cloudRefreshing = true;
+    renderAccountPanel();
+    renderInfo();
+    try {
+      let ready = true;
+      if (!initial && pendingSync.size) ready = await flushPending();
+      if (!ready || (pendingSync.size && !initial)) {
+        if (manual) toast(syncError || "Could not save changes yet. Retrying soon.");
+        return false;
+      }
+      const result = await pullCloudData();
+      if (result && CLOUD.user && CLOUD.user.id === userId) {
+        if (pendingSync.size) {
+          scheduleSyncRetry();
+        } else {
+          clearSyncError();
+        }
+        markSynced();
+        if (manual && !syncError) toast("Sync complete");
+        else if (manual) toast(syncError || "Sync finished. Some local changes are still waiting to save.");
+      } else if (CLOUD.user && CLOUD.user.id === userId) {
+        if (!syncError) setSyncError(new Error("Refresh failed"), "refresh");
+        scheduleSyncRetry();
+        if (manual) toast("Could not sync. " + syncError);
+      }
+      return result && !pendingSync.size;
+    } catch (error) {
+      if (CLOUD.user && CLOUD.user.id === userId) {
+        setSyncError(error, "refresh");
+        scheduleSyncRetry();
+        if (manual) toast("Could not sync. " + syncError);
+      }
+      return false;
+    } finally {
+      cloudRefreshing = false;
+      if (CLOUD.user && CLOUD.user.id === userId) {
+        renderAccountPanel();
+        renderInfo();
+      }
+    }
   });
-  await cloudSaving;
+}
+
+function autoRefreshCloud() {
+  if (!CLOUD.user || !CLOUD.client || cloudRefreshing || cloudPushing) return;
+  if (document.visibilityState === "hidden" || document.querySelector("dialog[open]")) return;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  if (Date.now() - lastAutoRefresh < 2000) return;
+  lastAutoRefresh = Date.now();
+  refreshCloud().catch(error => console.error(error));
 }
 
 // Loads the account's branches, videos, habits and countdowns. Returns true on success.
 async function pullCloudData() {
   CLOUD.message = "";
-  const userId = CLOUD.user.id;
+  const userId = CLOUD.user && CLOUD.user.id;
+  if (!userId) return false;
+  const version = dataVersion;
+  const blocked = new Set(); // branches with local changes that could not be saved yet
   try {
     const { data, error } = await CLOUD.client.from("branches")
       .select("id, name, description").order("created_at", { ascending: true });
     if (error) throw error;
     const list = (data || []).map(branch => ({
       id: String(branch.id), name: String(branch.name || "Untitled branch"),
-      description: String(branch.description || ""), owner: userId
+      description: String(branch.description || ""), owner: userId, cloud: true
     }));
     const cloudIds = new Set(list.map(branch => branch.id));
 
     // Branches with videos, habits or countdowns made on this device while signed out join the account.
-    // Branches that belong to another account are not uploaded.
+    // Branches that belong to another account are not uploaded. Branches deleted on another device leave.
     let localUploadFailed = false;
-    for (const branch of branches) {
-      if (cloudIds.has(branch.id) || (branch.owner && branch.owner !== userId)) continue;
-      const localIdeas = branch.id === activeBranchId ? ideas : loadIdeas(branch.id);
-      const localHabits = branch.id === activeBranchId ? habits : loadHabits(branch.id);
-      const localCountdowns = branch.id === activeBranchId ? countdowns : loadCountdowns(branch.id);
-      if (!localIdeas.length && !localHabits.length && !localCountdowns.length) continue;
-      branch.owner = userId;
-      list.push(branch);
+    let uploadError = null;
+    for (const local of branches) {
+      const isPending = pendingSync.has(local.id);
+      if (cloudIds.has(local.id)) {
+        if (!isPending) continue;
+        if (local.owner && local.owner !== userId) { pendingSync.delete(local.id); savePendingSync(); continue; }
+        const remote = list.find(branch => branch.id === local.id);
+        if (remote) { remote.name = local.name; remote.description = local.description; }
+        const [localIdeas, localHabits, localCountdowns] = listsForBranch(local.id);
+        try {
+          if (local.owner !== userId) { local.owner = userId; saveBranchesList(branches); }
+          await pushBranchData(local, localIdeas, localHabits, localCountdowns);
+          local.cloud = true;
+          saveBranchesList(branches);
+          pendingSync.delete(local.id);
+          savePendingSync();
+          markSynced();
+        } catch (error) {
+          console.error(error);
+          localUploadFailed = true;
+          uploadError = error;
+          blocked.add(local.id);
+        }
+        continue;
+      }
+
+      // Local branch that is not in the account yet
+      if (local.owner && local.owner !== userId) continue;
+      const [localIdeas, localHabits, localCountdowns] = listsForBranch(local.id);
+      const hasData = localIdeas.length || localHabits.length || localCountdowns.length;
+      if (local.owner === userId && local.cloud && !isPending) {
+        // It was in the account before and was deleted on another device
+        continue;
+      }
+      if (!hasData && !isPending) continue;
+      local.owner = userId;
+      list.push(local);
       try {
-        await pushBranchData(branch, localIdeas, localHabits, localCountdowns);
+        await pushBranchData(local, localIdeas, localHabits, localCountdowns);
+        local.cloud = true;
+        saveBranchesList(branches);
+        pendingSync.delete(local.id);
+        savePendingSync();
+        markSynced();
       } catch (error) {
-        // Keep the branch on this device and try to upload it again on the next sign-in
+        // Keep the branch on this device and try to upload it again soon
         console.error(error);
         localUploadFailed = true;
+        uploadError = error;
+        blocked.add(local.id);
+        pendingSync.add(local.id);
+        savePendingSync();
       }
     }
 
     if (!list.length) {
-      const branch = { id: makeBranchId(), name: "My channel", description: "My main videos", owner: userId };
+      const branch = { id: makeBranchId(), name: "My channel", description: "My main videos", owner: userId, cloud: true };
       list.push(branch);
       await pushBranchData(branch, [], [], []);
     }
-    if (CLOUD.user.id !== userId) return false; // signed out while loading
+    if (!CLOUD.user || CLOUD.user.id !== userId) return false; // signed out while loading
+    if (dataVersion !== version) {
+      // Local changes happened during this load. Keep them and try again on the next sync.
+      if (localUploadFailed) {
+        CLOUD.message = "Some local data is on this device only and could not be saved to your account yet.";
+        setSyncError(uploadError || new Error("Save failed"), "save");
+        scheduleSyncRetry();
+        if (!saveErrorNotified) {
+          saveErrorNotified = true;
+          toast(syncError);
+        }
+      }
+      return true;
+    }
 
+    const oldIds = new Set(branches.map(branch => branch.id));
     branches = list;
     saveBranchesList(branches);
+    const keepIds = new Set(list.map(branch => branch.id));
+    for (const id of oldIds) {
+      if (!keepIds.has(id)) {
+        removeBranchLocalData(id);
+        pendingSync.delete(id);
+      }
+    }
+    savePendingSync();
     if (!branches.some(branch => branch.id === activeBranchId)) activeBranchId = branches[0].id;
     saveSetting(ACTIVE_BRANCH_KEY, activeBranchId);
-    habits = loadHabits(activeBranchId);
-    countdowns = loadCountdowns(activeBranchId);
+    const branchId = activeBranchId;
+    habits = loadHabits(branchId);
+    countdowns = loadCountdowns(branchId);
 
     // Still show local data for any part that cannot load from the account
     const warnings = [];
-    try {
-      await loadIdeasFromCloud(activeBranchId);
-    } catch (error) {
-      console.error(error);
-      ideas = loadIdeas(activeBranchId);
-      warnings.push("videos");
-    }
-    try {
-      await loadHabitsFromCloud(activeBranchId);
-    } catch (error) {
-      console.error(error);
-      habits = loadHabits(activeBranchId);
-      warnings.push("habits");
-    }
-    try {
-      await loadCountdownsFromCloud(activeBranchId);
-    } catch (error) {
-      console.error(error);
-      countdowns = loadCountdowns(activeBranchId);
-      warnings.push("countdowns");
+    if (blocked.has(branchId)) {
+      ideas = loadIdeas(branchId);
+      habits = loadHabits(branchId);
+      countdowns = loadCountdowns(branchId);
+    } else {
+      try {
+        await loadIdeasFromCloud(branchId, version);
+      } catch (error) {
+        console.error(error);
+        ideas = loadIdeas(branchId);
+        warnings.push("videos");
+      }
+      try {
+        await loadHabitsFromCloud(branchId, version);
+      } catch (error) {
+        console.error(error);
+        habits = loadHabits(branchId);
+        warnings.push("habits");
+      }
+      try {
+        await loadCountdownsFromCloud(branchId, version);
+      } catch (error) {
+        console.error(error);
+        countdowns = loadCountdowns(branchId);
+        warnings.push("countdowns");
+      }
     }
     const message = [];
     if (localUploadFailed) message.push("Some local data is on this device only and could not be saved to your account yet.");
     if (warnings.length) message.push(`Could not load ${warnings.join(", ")} from your account. Showing data saved on this device.`);
     if (message.length) CLOUD.message = message.join(" ");
+    if (localUploadFailed) {
+      setSyncError(uploadError || new Error("Save failed"), "save");
+      scheduleSyncRetry();
+      if (!saveErrorNotified) {
+        saveErrorNotified = true;
+        toast(syncError);
+      }
+    }
     render();
     renderBranchPanel();
     return true;
@@ -566,7 +891,7 @@ async function switchBranch(branchId) {
   ideas = loadIdeas(branchId);
   habits = loadHabits(branchId);
   countdowns = loadCountdowns(branchId);
-  if (CLOUD.user) {
+  if (CLOUD.user && !pendingSync.has(branchId)) {
     const warnings = [];
     try {
       await loadIdeasFromCloud(branchId);
@@ -592,6 +917,9 @@ async function switchBranch(branchId) {
     if (warnings.length) {
       CLOUD.message = `Could not load ${warnings.join(", ")} from your account. Showing data saved on this device.`;
     }
+  } else if (CLOUD.user) {
+    // The save did not finish, so keep the local copy until it can sync.
+    scheduleSyncRetry();
   }
   if (branchId !== activeBranchId) return; // another branch was picked while loading
   render();
@@ -600,7 +928,8 @@ async function switchBranch(branchId) {
 }
 
 async function createBranch(name, description) {
-  const branch = { id: makeBranchId(), name, description, owner: CLOUD.user ? CLOUD.user.id : "" };
+  dataVersion++;
+  const branch = { id: makeBranchId(), name, description, owner: CLOUD.user ? CLOUD.user.id : "", cloud: false };
   branches.push(branch);
   saveBranchesList(branches);
   if (CLOUD.user) {
@@ -608,9 +937,15 @@ async function createBranch(name, description) {
       const { error } = await CLOUD.client.from("branches")
         .insert({ id: branch.id, user_id: CLOUD.user.id, name, description });
       if (error) throw error;
+      branch.cloud = true;
+      saveBranchesList(branches);
+      pendingSync.delete(branch.id);
+      savePendingSync();
+      markSynced();
     } catch (error) {
-      console.error(error);
-      CLOUD.message = "The branch is on this device only. " + (error.message || "");
+      pendingSync.add(branch.id);
+      savePendingSync();
+      reportSaveFailure(error);
     }
   }
   await switchBranch(branch.id);
@@ -618,6 +953,7 @@ async function createBranch(name, description) {
 }
 
 async function updateBranch(branch) {
+  dataVersion++;
   saveBranchesList(branches);
   if (CLOUD.user) {
     try {
@@ -625,9 +961,11 @@ async function updateBranch(branch) {
         .update({ name: branch.name, description: branch.description })
         .eq("id", branch.id).eq("user_id", CLOUD.user.id);
       if (error) throw error;
+      markSynced();
     } catch (error) {
-      console.error(error);
-      CLOUD.message = "The name change is on this device only. " + (error.message || "");
+      pendingSync.add(branch.id);
+      savePendingSync();
+      reportSaveFailure(error);
     }
   }
   renderBranchIndicator();
@@ -639,15 +977,24 @@ async function deleteBranch(branch) {
   if (branches.length <= 1) return;
   if (!confirm(`Delete the branch "${branch.name}" and all its videos, habits and countdowns?`)) return;
   // Do not upload the branch that is about to be deleted, and finish any save first
-  if (branch.id === activeBranchId) cloudDirty = false;
+  dataVersion++;
+  const hadPending = pendingSync.has(branch.id);
+  pendingSync.delete(branch.id);
+  savePendingSync();
   await flushCloud();
   if (CLOUD.user && branch.owner === CLOUD.user.id) {
     try {
       const { error } = await CLOUD.client.from("branches").delete()
         .eq("id", branch.id).eq("user_id", CLOUD.user.id);
       if (error) throw error;
+      markSynced();
     } catch (error) {
       console.error(error);
+      if (hadPending) {
+        pendingSync.add(branch.id);
+        savePendingSync();
+        scheduleSyncRetry();
+      }
       CLOUD.message = "Could not delete the branch from your account. " + (error.message || "");
       renderInfo();
       return;
@@ -655,13 +1002,9 @@ async function deleteBranch(branch) {
   }
   branches = branches.filter(item => item.id !== branch.id);
   saveBranchesList(branches);
-  try {
-    localStorage.removeItem(ideasKey(branch.id));
-    localStorage.removeItem(habitsKey(branch.id));
-    localStorage.removeItem(countdownsKey(branch.id));
-  } catch (error) {
-    console.error(error);
-  }
+  removeBranchLocalData(branch.id);
+  pendingSync.delete(branch.id);
+  savePendingSync();
   if (branch.id === activeBranchId) await switchBranch(branches[0].id);
   renderBranchPanel();
   renderInfo();
@@ -957,6 +1300,51 @@ function renderBranchIndicator() {
   $("current-branch").textContent = branch ? branch.name : "";
 }
 
+function syncStateInfo() {
+  if (cloudPushing || cloudRefreshing) {
+    return { state: "busy", label: cloudPushing ? "Saving changes…" : "Checking for changes…" };
+  }
+  if (syncError) {
+    const label = syncErrorKind === "offline" ? "Offline" : syncErrorKind === "refresh" ? "Sync problem" : "Save failed";
+    return { state: "error", label };
+  }
+  if (pendingSync.size) return { state: "waiting", label: "Saving changes…" };
+  return { state: "ok", label: "Synced" };
+}
+
+function syncLastSyncTime() {
+  if (!CLOUD.user || !lastSync || lastSync.userId !== CLOUD.user.id) return 0;
+  return lastSync.at;
+}
+
+function formatSyncTime(at) {
+  const diff = Math.max(0, Date.now() - at);
+  if (diff < 45000) return "just now";
+  if (diff < 3600000) return `${Math.max(1, Math.round(diff / 60000))} min ago`;
+  const date = new Date(at);
+  const sameDay = date.toDateString() === new Date().toDateString();
+  if (sameDay) return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return date.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function renderSyncStatus() {
+  const box = $("sync-box");
+  if (!box) return;
+  const user = CLOUD.user;
+  box.hidden = !user || authMode === "recovery";
+  if (box.hidden) return;
+  const info = syncStateInfo();
+  box.dataset.state = info.state;
+  $("sync-state").textContent = info.label;
+  const at = syncLastSyncTime();
+  $("sync-last").textContent = at ? `Last sync: ${formatSyncTime(at)}` : "Last sync: not yet";
+  $("sync-error").hidden = !syncError;
+  $("sync-error").textContent = syncError || "";
+  const busy = cloudPushing || cloudRefreshing;
+  $("sync-now").disabled = busy;
+  $("sync-now").textContent = busy ? "Syncing…" : "Sync now";
+}
+
 function renderAccountPanel(keepMessage) {
   const off = CLOUD.status !== "on";
   const user = CLOUD.user;
@@ -981,6 +1369,7 @@ function renderAccountPanel(keepMessage) {
   if (!keepMessage) {
     $("auth-message").textContent = authMode === "recovery" ? "Enter a new password for your account." : "";
   }
+  renderSyncStatus();
 }
 
 function renderBranchPanel() {
@@ -1026,6 +1415,8 @@ function renderInfo() {
     if (CLOUD.user.created_at) {
       rows.push(infoRow("Member since", shortDate(CLOUD.user.created_at.slice(0, 10), { year: "numeric", month: "short", day: "numeric" })));
     }
+    rows.push(infoRow("Sync", syncStateInfo().label));
+    rows.push(infoRow("Last sync", syncLastSyncTime() ? formatSyncTime(syncLastSyncTime()) : "Not yet"));
   } else {
     const account = CLOUD.status === "on" ? "Not signed in" : CLOUD.status === "error" ? "Service unavailable" : "Not set up";
     rows.push(infoRow("Account", account));
@@ -1040,6 +1431,7 @@ function renderInfo() {
   );
   const list = $("info-list");
   list.replaceChildren(...rows);
+  if (syncError) list.append(make("p", syncError, "muted info-note"));
   if (CLOUD.message) list.append(make("p", CLOUD.message, "muted info-note"));
 }
 
@@ -2015,6 +2407,7 @@ function parseBackup(text) {
 }
 
 async function importBranches(importedBranches) {
+  dataVersion++;
   const summary = { added: 0, merged: 0, ideas: 0, habits: 0, countdowns: 0, storageFailed: false };
   const touched = [];
   const writeList = (key, list) => {
@@ -2067,7 +2460,8 @@ async function importBranches(importedBranches) {
         id: incoming.id || makeBranchId(),
         name: incoming.name,
         description: incoming.description,
-        owner: CLOUD.user ? CLOUD.user.id : ""
+        owner: CLOUD.user ? CLOUD.user.id : "",
+        cloud: false
       };
       branches.push(branch);
       writeList(ideasKey(branch.id), incoming.ideas);
@@ -2087,20 +2481,27 @@ async function importBranches(importedBranches) {
   saveCountdownsLocal();
 
   if (CLOUD.user) {
+    let importError = null;
+    let uploadFailed = false;
     for (const branch of touched) {
       if (branch.owner !== CLOUD.user.id) continue;
+      const [list, habitList, countdownList] = listsForBranch(branch.id);
       try {
-        await pushBranchData(
-          branch,
-          branch.id === activeBranchId ? ideas : loadIdeas(branch.id),
-          branch.id === activeBranchId ? habits : loadHabits(branch.id),
-          branch.id === activeBranchId ? countdowns : loadCountdowns(branch.id)
-        );
+        await pushBranchData(branch, list, habitList, countdownList);
+        branch.cloud = true;
+        saveBranchesList(branches);
+        pendingSync.delete(branch.id);
+        savePendingSync();
+        markSynced();
       } catch (error) {
-        console.error(error);
-        CLOUD.message = "Some imported data is on this device only. " + (error.message || "Please try again.");
+        importError = error;
+        uploadFailed = true;
+        pendingSync.add(branch.id);
+        savePendingSync();
       }
     }
+    if (uploadFailed) reportSaveFailure(importError || new Error("Save failed"));
+    else if (!pendingSync.size) clearSyncError();
   }
   render();
   renderBranchPanel();
@@ -2241,9 +2642,30 @@ $("recover-form").addEventListener("submit", submitRecovery);
 $("auth-switch").addEventListener("click", () => setAuthMode(authMode === "signin" ? "signup" : "signin"));
 $("auth-forgot").addEventListener("click", () => setAuthMode("reset"));
 $("sign-out").addEventListener("click", signOut);
-// Save pending changes when the page is hidden or closed
+$("sync-now").addEventListener("click", () => {
+  if (!CLOUD.user || cloudPushing || cloudRefreshing) return;
+  refreshCloud({ manual: true }).catch(error => console.error(error));
+});
+// Save pending changes when the page is hidden, and refresh when it is shown again
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") flushCloud();
+  else autoRefreshCloud();
+});
+window.addEventListener("focus", autoRefreshCloud);
+window.addEventListener("offline", () => {
+  if (!CLOUD.user) return;
+  setSyncError(new Error("Offline"), "offline");
+  renderAccountPanel();
+  renderInfo();
+});
+window.addEventListener("online", () => {
+  if (!CLOUD.user) return;
+  if (syncErrorKind === "offline") clearSyncError();
+  cloudRetryDelay = 0;
+  renderAccountPanel();
+  renderInfo();
+  if (pendingSync.size) flushCloud().then(ok => { if (ok) autoRefreshCloud(); });
+  else autoRefreshCloud();
 });
 $("branch-form").addEventListener("submit", async event => {
   event.preventDefault();
@@ -2407,4 +2829,9 @@ renderBranchPanel();
 renderInfo();
 tick();
 setInterval(tick, 500);
+setInterval(() => {
+  renderSyncStatus();
+  if (!$("sidebar").hidden) renderInfo();
+  autoRefreshCloud();
+}, 15000);
 initCloud();

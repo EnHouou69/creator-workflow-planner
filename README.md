@@ -104,9 +104,10 @@ How it works:
 - **Signed out:** branches, videos, habits and countdowns stay in this browser only.
 - **Sign up or sign in:** the account's branches, videos, habits and countdowns load from Supabase. Branches with local data made while signed out are added to the account. Branches that belong to a different account stay out.
 - **Forgot password:** the user enters their email and gets a reset link. The link opens this site, asks for a new password, and saves it to the account.
-- **Saving changes:** adding, editing or deleting a video, habit or countdown saves it to this browser and then to your account. Deleting a branch deletes its saved account data too.
+- **Saving changes:** adding, editing or deleting a video, habit or countdown saves it to this browser and then to your account. If a save fails, the Accounts panel shows a clear message and Creondea retries. Deleting a branch deletes its saved account data too.
+- **Auto-refresh and sync status:** while you are signed in, Creondea checks for changes from your other devices every 15 seconds and when the tab becomes active again. Changes appear without a reload. The Accounts panel shows the sync state, the last sync time and a **Sync now** button.
 - **Branches:** each branch keeps its own videos, habits, countdowns, calendar and insights. Switching a branch loads its data from the account.
-- **Info:** shows the account, where data is saved, and how many branches, videos, habits and countdowns you have.
+- **Info:** shows the account, the sync state, the last sync time, where data is saved, and how many branches, videos, habits and countdowns you have.
 
 `config.js` holds only the Project URL and the public anon key. Row Level Security protects the data. Never put the service role key in `config.js`.
 

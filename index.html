@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Organise your video ideas, scripts and publishing schedule.">
   <title>Creondea — Your Creative Workflow</title>
-  <link rel="stylesheet" href="styles.css?v=9">
+  <link rel="stylesheet" href="styles.css?v=10">
 </head>
 <body>
   <header class="site-header">
@@ -71,6 +71,15 @@
         <p><strong id="account-name"></strong></p>
         <p class="muted" id="account-email"></p>
         <div class="row"><button type="button" class="secondary" id="sign-out">Sign out</button></div>
+      </div>
+      <div class="sync-box" id="sync-box" hidden>
+        <div class="sync-head">
+          <span class="sync-dot" aria-hidden="true"></span>
+          <strong id="sync-state" role="status">Synced</strong>
+        </div>
+        <p class="muted sync-last" id="sync-last"></p>
+        <p class="sync-error" id="sync-error" role="alert" hidden></p>
+        <div class="row"><button type="button" class="secondary" id="sync-now">Sync now</button></div>
       </div>
     </section>
 
@@ -324,6 +333,6 @@
   <div id="toasts" role="status"></div>
 
   <script src="config.js?v=9"></script>
-  <script src="app.js?v=11"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>
