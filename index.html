@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Organise your video ideas, scripts and publishing schedule.">
   <title>Creondea — Your Creative Workflow</title>
-  <link rel="stylesheet" href="styles.css?v=8">
+  <link rel="stylesheet" href="styles.css?v=9">
 </head>
 <body>
   <header class="site-header">
@@ -18,7 +18,7 @@
       <details id="data-menu">
         <summary>Data ▾</summary>
         <div class="menu">
-          <button type="button" class="secondary" id="export-button">Export backup</button>
+          <button type="button" class="secondary" id="export-button">Export full backup</button>
           <button type="button" class="secondary" id="import-button">Import backup</button>
           <button type="button" class="secondary" id="csv-button">Export spreadsheet (CSV)</button>
           <button type="button" class="secondary" id="ics-button">Export calendar (.ics)</button>
@@ -87,12 +87,14 @@
       <p class="hero-eyebrow">Creondea · Creative workflow</p>
       <h1>Make room for your <em>next big idea.</em></h1>
       <p class="hero-lead">Capture a video idea in seconds. Shape it from script to publish. Keep your calendar, focus time and progress in one calm place.</p>
-      <p class="muted">Everything is saved in this browser only, so export a backup now and then.</p>
+      <p class="muted">Your work is saved in this browser. Sign in to sync it to your account and other devices.</p>
       <div class="hero-points">
         <span class="hero-point">Video ideas</span>
         <span class="hero-point">Calendar</span>
         <span class="hero-point">Production board</span>
         <span class="hero-point">Focus timer</span>
+        <span class="hero-point">Habits</span>
+        <span class="hero-point">Countdowns</span>
         <span class="hero-point">Insights</span>
       </div>
       <p class="next-upload" id="next-upload"></p>
@@ -110,6 +112,7 @@
       <button type="button" class="secondary" data-tab="videos">Videos</button>
       <button type="button" class="secondary" data-tab="calendar">Calendar</button>
       <button type="button" class="secondary" data-tab="focus">Focus</button>
+      <button type="button" class="secondary" data-tab="habits">Habits</button>
       <button type="button" class="secondary" data-tab="insights">Insights</button>
     </nav>
 
@@ -146,6 +149,7 @@
       <div class="section-header">
         <h2 id="month-name"></h2>
         <div class="views">
+          <button type="button" class="secondary" data-calendar="day">Day</button>
           <button type="button" class="secondary" data-calendar="month">Month</button>
           <button type="button" class="secondary" data-calendar="week">Week</button>
           <button type="button" class="secondary" data-calendar="agenda">Agenda</button>
@@ -158,17 +162,37 @@
       </div>
       <p class="muted hint" id="calendar-hint">Click a date to add a video. Drag a video to reschedule it.</p>
       <div class="calendar-scroll"><div id="calendar" class="calendar"></div></div>
+
+      <div class="countdown-panel">
+        <div class="section-header">
+          <h2>Countdowns</h2>
+          <span class="muted">Launches, deadlines and dates that matter</span>
+        </div>
+        <form id="countdown-form" class="inline-form countdown-form">
+          <label class="sr-only" for="countdown-title">Countdown title</label>
+          <input id="countdown-title" type="text" maxlength="80" placeholder="e.g. Channel launch" required>
+          <label class="sr-only" for="countdown-date">Countdown date</label>
+          <input id="countdown-date" type="date" required>
+          <button type="submit">Add countdown</button>
+        </form>
+        <div id="countdown-list" class="countdown-list"></div>
+      </div>
     </section>
 
     <section class="card focus-card" id="tab-focus" hidden>
       <h2>Focus timer</h2>
-      <p class="muted">Work for 25 minutes, then take a break.</p>
+      <p class="muted">Focus on one video, then take a break.</p>
       <label for="focus-video">Working on</label>
       <select id="focus-video"></select>
+      <p class="timer-mode" id="timer-mode">Focus session</p>
       <div class="views">
-        <button type="button" class="secondary" data-minutes="25">Focus 25</button>
-        <button type="button" class="secondary" data-minutes="5">Break 5</button>
-        <button type="button" class="secondary" data-minutes="15">Break 15</button>
+        <button type="button" class="secondary" data-minutes="25" data-kind="focus">Focus 25</button>
+        <button type="button" class="secondary" data-minutes="5" data-kind="break">Break 5</button>
+        <button type="button" class="secondary" data-minutes="15" data-kind="break">Break 15</button>
+      </div>
+      <div class="row timer-custom">
+        <input id="custom-minutes" type="number" min="1" max="180" step="1" inputmode="numeric" placeholder="Custom focus minutes" aria-label="Custom focus minutes">
+        <button type="button" class="secondary" id="custom-focus">Set focus length</button>
       </div>
       <p class="clock" id="clock">25:00</p>
       <div class="row">
@@ -178,12 +202,32 @@
       <p class="muted hint" id="sessions-today"></p>
     </section>
 
+    <section class="card" id="tab-habits" hidden>
+      <div class="section-header">
+        <h2>Habits</h2>
+        <span class="muted" id="habit-summary"></span>
+      </div>
+      <p class="muted hint">Tick each day you do the habit. Your current streak stays alive until today ends.</p>
+      <form id="habit-form" class="inline-form">
+        <label class="sr-only" for="habit-name">New habit</label>
+        <input id="habit-name" type="text" maxlength="80" placeholder="e.g. Film a 60-second short" required>
+        <button type="submit">Add habit</button>
+      </form>
+      <div class="views habit-presets" aria-label="Habit ideas">
+        <button type="button" class="secondary habit-preset" data-habit="Film for 20 minutes">Film for 20 minutes</button>
+        <button type="button" class="secondary habit-preset" data-habit="Write 100 words">Write 100 words</button>
+        <button type="button" class="secondary habit-preset" data-habit="Plan tomorrow's video">Plan tomorrow's video</button>
+      </div>
+      <div id="habit-list" class="habit-list"></div>
+    </section>
+
     <section class="card" id="tab-insights" hidden>
       <h2>Insights</h2>
       <div class="overview-grid insight-grid">
         <div class="insight"><span class="muted">Published this month</span><span class="count" id="month-count">0</span></div>
         <div class="insight"><span class="muted">Weekly upload streak</span><span class="count" id="streak-count">0</span></div>
-        <div class="insight"><span class="muted">Focus time</span><span class="count" id="focus-total">0m</span></div>
+        <div class="insight"><span class="muted">Total focus time</span><span class="count" id="focus-total">0m</span></div>
+        <div class="insight"><span class="muted">Habit check-ins this week</span><span class="count" id="habit-week-count">0</span></div>
       </div>
       <h3>Videos by stage</h3>
       <div id="stage-bars"></div>
@@ -261,7 +305,7 @@
     <p><kbd>N</kbd> New video</p>
     <p><kbd>Q</kbd> Quick add</p>
     <p><kbd>/</kbd> or <kbd>Ctrl</kbd> + <kbd>K</kbd> Search</p>
-    <p><kbd>1</kbd> to <kbd>4</kbd> Switch section</p>
+    <p><kbd>1</kbd> to <kbd>5</kbd> Switch section</p>
     <p><kbd>?</kbd> Show this list</p>
     <form method="dialog" class="row"><button>Close</button></form>
   </dialog>
@@ -269,6 +313,6 @@
   <div id="toasts" role="status"></div>
 
   <script src="config.js?v=9"></script>
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>

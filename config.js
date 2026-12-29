@@ -1,5 +1,5 @@
 // Creondea account settings (optional).
-// Accounts and branches syncing use Supabase, a free hosted backend.
+// Accounts and syncing use Supabase, a free hosted backend.
 // Both values are public. Row Level Security in Supabase keeps each user's rows private.
 // Leave them empty to use Creondea in this browser only (no accounts).
 window.CREONDEA_CONFIG = {

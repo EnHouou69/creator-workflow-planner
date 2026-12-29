@@ -148,7 +148,11 @@ function showMessage(text) {
 
 const BRANCH_KEY = "creondeaBranches";
 const ACTIVE_BRANCH_KEY = "creondeaActiveBranch";
+const HABIT_KEY = "creondeaHabits";
+const COUNTDOWN_KEY = "creondeaCountdowns";
 const ideasKey = branchId => `${STORAGE_KEY}:${branchId}`;
+const habitsKey = branchId => `${HABIT_KEY}:${branchId}`;
+const countdownsKey = branchId => `${COUNTDOWN_KEY}:${branchId}`;
 
 function makeBranchId() {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -231,6 +235,81 @@ function activeBranch() {
   return branches.find(branch => branch.id === activeBranchId) || branches[0];
 }
 
+// ---------- Habits and countdowns ----------
+
+function normaliseHabit(item, index) {
+  return {
+    id: Number(item.id) || Date.now() + index,
+    name: String(item.name || "Untitled habit").slice(0, 80),
+    log: textList(item.log).filter(date => validDate(date) === date)
+  };
+}
+
+function normaliseCountdown(item, index) {
+  return {
+    id: Number(item.id) || Date.now() + index,
+    title: String(item.title || "Untitled countdown").slice(0, 80),
+    date: validDate(item.date)
+  };
+}
+
+function loadHabits(branchId) {
+  try {
+    const stored = JSON.parse(localStorage.getItem(habitsKey(branchId)) || "[]");
+    if (!Array.isArray(stored)) return [];
+    return stored.filter(item => item && typeof item === "object").map(normaliseHabit);
+  } catch (error) {
+    console.error(error);
+    showMessage("Saved habits could not be loaded.");
+    return [];
+  }
+}
+
+function loadCountdowns(branchId) {
+  try {
+    const stored = JSON.parse(localStorage.getItem(countdownsKey(branchId)) || "[]");
+    if (!Array.isArray(stored)) return [];
+    return stored
+      .filter(item => item && typeof item === "object")
+      .map(normaliseCountdown)
+      .filter(item => item.date);
+  } catch (error) {
+    console.error(error);
+    showMessage("Saved countdowns could not be loaded.");
+    return [];
+  }
+}
+
+function saveHabitsLocal() {
+  try {
+    localStorage.setItem(habitsKey(activeBranchId), JSON.stringify(habits));
+    showMessage("");
+  } catch (error) {
+    console.error(error);
+    showMessage("Your browser could not save. Export a backup before closing this page.");
+  }
+}
+
+function saveCountdownsLocal() {
+  try {
+    localStorage.setItem(countdownsKey(activeBranchId), JSON.stringify(countdowns));
+    showMessage("");
+  } catch (error) {
+    console.error(error);
+    showMessage("Your browser could not save. Export a backup before closing this page.");
+  }
+}
+
+function saveHabits() {
+  saveHabitsLocal();
+  if (CLOUD.user) queueCloudSave();
+}
+
+function saveCountdowns() {
+  saveCountdownsLocal();
+  if (CLOUD.user) queueCloudSave();
+}
+
 // ---------- Accounts (Supabase) ----------
 
 const CLOUD = { client: null, user: null, status: "off", message: "" };
@@ -294,39 +373,71 @@ async function handleSession(session) {
   renderInfo();
 }
 
-async function loadIdeasFromCloud(branchId) {
-  const { data, error } = await CLOUD.client.from("ideas")
-    .select("data").eq("branch_id", branchId).eq("user_id", CLOUD.user.id);
+async function fetchCloudList(table, branchId, userId) {
+  const { data, error } = await CLOUD.client.from(table)
+    .select("data").eq("branch_id", branchId).eq("user_id", userId);
   if (error) throw error;
-  ideas = (data || []).map((row, index) => normalise(row.data || {}, index));
+  return (data || []).map(row => row.data || {});
+}
+
+// These loaders skip the result if the branch or account changed while loading
+async function loadIdeasFromCloud(branchId) {
+  const userId = CLOUD.user.id;
+  const list = (await fetchCloudList("ideas", branchId, userId)).map(normalise);
+  if (branchId !== activeBranchId || !CLOUD.user || CLOUD.user.id !== userId) return;
+  ideas = list;
   saveIdeasLocal();
 }
 
-// Saves one branch and all its videos to the signed-in account
-async function pushBranchData(branch, list) {
+async function loadHabitsFromCloud(branchId) {
+  const userId = CLOUD.user.id;
+  const list = (await fetchCloudList("habits", branchId, userId)).map(normaliseHabit);
+  if (branchId !== activeBranchId || !CLOUD.user || CLOUD.user.id !== userId) return;
+  habits = list;
+  saveHabitsLocal();
+}
+
+async function loadCountdownsFromCloud(branchId) {
+  const userId = CLOUD.user.id;
+  const list = (await fetchCloudList("countdowns", branchId, userId))
+    .map(normaliseCountdown).filter(item => item.date);
+  if (branchId !== activeBranchId || !CLOUD.user || CLOUD.user.id !== userId) return;
+  countdowns = list;
+  saveCountdownsLocal();
+}
+
+// Saves one table's rows for a branch, then removes rows that are no longer in the list
+async function pushBranchItems(table, userId, branchId, list) {
+  if (list.length) {
+    const rows = list.map(item => ({ user_id: userId, branch_id: branchId, id: item.id, data: item }));
+    const { error: upsertError } = await CLOUD.client.from(table).upsert(rows);
+    if (upsertError) throw upsertError;
+  }
+  let remove = CLOUD.client.from(table).delete().eq("branch_id", branchId).eq("user_id", userId);
+  if (list.length) remove = remove.not("id", "in", `(${list.map(item => item.id).join(",")})`);
+  const { error: deleteError } = await remove;
+  if (deleteError) throw deleteError;
+}
+
+// Saves one branch and all its videos, habits and countdowns to the signed-in account
+async function pushBranchData(branch, list, habitList = [], countdownList = []) {
   const userId = CLOUD.user.id;
   const { error: branchError } = await CLOUD.client.from("branches").upsert({
     id: branch.id, user_id: userId, name: branch.name, description: branch.description
   });
   if (branchError) throw branchError;
 
-  // Save the videos first, then remove ones that are no longer in the list
-  if (list.length) {
-    const rows = list.map(idea => ({ user_id: userId, branch_id: branch.id, id: idea.id, data: idea }));
-    const { error: upsertError } = await CLOUD.client.from("ideas").upsert(rows);
-    if (upsertError) throw upsertError;
-  }
-  let remove = CLOUD.client.from("ideas").delete().eq("branch_id", branch.id).eq("user_id", userId);
-  if (list.length) remove = remove.not("id", "in", `(${list.map(idea => idea.id).join(",")})`);
-  const { error: deleteError } = await remove;
-  if (deleteError) throw deleteError;
+  // Save new rows first, then remove ones that are no longer in the list
+  await pushBranchItems("ideas", userId, branch.id, list);
+  await pushBranchItems("habits", userId, branch.id, habitList);
+  await pushBranchItems("countdowns", userId, branch.id, countdownList);
 }
 
 async function pushBranchToCloud() {
   const branch = activeBranch();
   if (!CLOUD.user || !branch) return;
   try {
-    await pushBranchData(branch, ideas);
+    await pushBranchData(branch, ideas, habits, countdowns);
     CLOUD.message = "";
   } catch (error) {
     console.error(error);
@@ -353,7 +464,7 @@ async function flushCloud() {
   await cloudSaving;
 }
 
-// Loads the account's branches and videos. Returns true on success.
+// Loads the account's branches, videos, habits and countdowns. Returns true on success.
 async function pullCloudData() {
   CLOUD.message = "";
   const userId = CLOUD.user.id;
@@ -367,21 +478,30 @@ async function pullCloudData() {
     }));
     const cloudIds = new Set(list.map(branch => branch.id));
 
-    // Branches with videos made on this device while signed out join the account.
+    // Branches with videos, habits or countdowns made on this device while signed out join the account.
     // Branches that belong to another account are not uploaded.
+    let localUploadFailed = false;
     for (const branch of branches) {
       if (cloudIds.has(branch.id) || (branch.owner && branch.owner !== userId)) continue;
       const localIdeas = branch.id === activeBranchId ? ideas : loadIdeas(branch.id);
-      if (!localIdeas.length) continue;
+      const localHabits = branch.id === activeBranchId ? habits : loadHabits(branch.id);
+      const localCountdowns = branch.id === activeBranchId ? countdowns : loadCountdowns(branch.id);
+      if (!localIdeas.length && !localHabits.length && !localCountdowns.length) continue;
       branch.owner = userId;
       list.push(branch);
-      await pushBranchData(branch, localIdeas);
+      try {
+        await pushBranchData(branch, localIdeas, localHabits, localCountdowns);
+      } catch (error) {
+        // Keep the branch on this device and try to upload it again on the next sign-in
+        console.error(error);
+        localUploadFailed = true;
+      }
     }
 
     if (!list.length) {
       const branch = { id: makeBranchId(), name: "My channel", description: "My main videos", owner: userId };
       list.push(branch);
-      await pushBranchData(branch, []);
+      await pushBranchData(branch, [], [], []);
     }
     if (CLOUD.user.id !== userId) return false; // signed out while loading
 
@@ -389,14 +509,36 @@ async function pullCloudData() {
     saveBranchesList(branches);
     if (!branches.some(branch => branch.id === activeBranchId)) activeBranchId = branches[0].id;
     saveSetting(ACTIVE_BRANCH_KEY, activeBranchId);
+    habits = loadHabits(activeBranchId);
+    countdowns = loadCountdowns(activeBranchId);
+
+    // Still show local data for any part that cannot load from the account
+    const warnings = [];
     try {
       await loadIdeasFromCloud(activeBranchId);
     } catch (error) {
-      // Still show the branches, with the videos saved on this device
       console.error(error);
       ideas = loadIdeas(activeBranchId);
-      CLOUD.message = "Could not load videos from your account. Showing videos saved on this device.";
+      warnings.push("videos");
     }
+    try {
+      await loadHabitsFromCloud(activeBranchId);
+    } catch (error) {
+      console.error(error);
+      habits = loadHabits(activeBranchId);
+      warnings.push("habits");
+    }
+    try {
+      await loadCountdownsFromCloud(activeBranchId);
+    } catch (error) {
+      console.error(error);
+      countdowns = loadCountdowns(activeBranchId);
+      warnings.push("countdowns");
+    }
+    const message = [];
+    if (localUploadFailed) message.push("Some local data is on this device only and could not be saved to your account yet.");
+    if (warnings.length) message.push(`Could not load ${warnings.join(", ")} from your account. Showing data saved on this device.`);
+    if (message.length) CLOUD.message = message.join(" ");
     render();
     renderBranchPanel();
     return true;
@@ -413,14 +555,36 @@ async function switchBranch(branchId) {
   activeBranchId = branchId;
   saveSetting(ACTIVE_BRANCH_KEY, branchId);
   ideas = loadIdeas(branchId);
+  habits = loadHabits(branchId);
+  countdowns = loadCountdowns(branchId);
   if (CLOUD.user) {
+    const warnings = [];
     try {
       await loadIdeasFromCloud(branchId);
     } catch (error) {
       console.error(error);
-      CLOUD.message = "Could not load this branch from your account. Showing videos saved on this device.";
+      ideas = loadIdeas(branchId);
+      warnings.push("videos");
+    }
+    try {
+      await loadHabitsFromCloud(branchId);
+    } catch (error) {
+      console.error(error);
+      habits = loadHabits(branchId);
+      warnings.push("habits");
+    }
+    try {
+      await loadCountdownsFromCloud(branchId);
+    } catch (error) {
+      console.error(error);
+      countdowns = loadCountdowns(branchId);
+      warnings.push("countdowns");
+    }
+    if (warnings.length) {
+      CLOUD.message = `Could not load ${warnings.join(", ")} from your account. Showing data saved on this device.`;
     }
   }
+  if (branchId !== activeBranchId) return; // another branch was picked while loading
   render();
   renderBranchPanel();
   renderInfo();
@@ -464,7 +628,7 @@ async function updateBranch(branch) {
 
 async function deleteBranch(branch) {
   if (branches.length <= 1) return;
-  if (!confirm(`Delete the branch "${branch.name}" and all its videos?`)) return;
+  if (!confirm(`Delete the branch "${branch.name}" and all its videos, habits and countdowns?`)) return;
   // Do not upload the branch that is about to be deleted, and finish any save first
   if (branch.id === activeBranchId) cloudDirty = false;
   await flushCloud();
@@ -484,6 +648,8 @@ async function deleteBranch(branch) {
   saveBranchesList(branches);
   try {
     localStorage.removeItem(ideasKey(branch.id));
+    localStorage.removeItem(habitsKey(branch.id));
+    localStorage.removeItem(countdownsKey(branch.id));
   } catch (error) {
     console.error(error);
   }
@@ -564,6 +730,8 @@ let branches = loadBranches();
 let activeBranchId = readSetting(ACTIVE_BRANCH_KEY, "");
 if (!branches.some(branch => branch.id === activeBranchId)) activeBranchId = branches[0].id;
 let ideas = loadIdeas(activeBranchId);
+let habits = loadHabits(activeBranchId);
+let countdowns = loadCountdowns(activeBranchId);
 let editingId = null;
 let openedValues = "";
 let view = readSetting("creatorView", "board");
@@ -578,6 +746,10 @@ function update() {
 
 function newId() {
   return ideas.reduce((id, idea) => Math.max(id, idea.id + 1), Date.now());
+}
+
+function nextLocalId(list) {
+  return list.reduce((id, item) => Math.max(id, (Number(item.id) || 0) + 1), Date.now());
 }
 
 // ---------- Helpers ----------
@@ -674,9 +846,14 @@ function setStatus(id, status) {
 
 function deleteIdea(idea) {
   const position = ideas.indexOf(idea);
+  const branchId = activeBranchId;
   ideas.splice(position, 1);
   update();
   toast(`Deleted "${idea.title}"`, () => {
+    if (branchId !== activeBranchId) {
+      toast("Undo is not available in another branch.");
+      return;
+    }
     ideas.splice(position, 0, idea);
     update();
   });
@@ -719,6 +896,8 @@ function render() {
   renderTagFilter();
   renderList();
   renderCalendar();
+  renderHabits();
+  renderCountdowns();
   renderFocusVideos();
   renderInsights();
 }
@@ -738,8 +917,8 @@ function renderAccountPanel(keepMessage) {
     : off
       ? "Accounts are not set up yet. Add your Supabase project URL and anon key to config.js, then reload. You can still use Creondea without an account."
       : user
-      ? CLOUD.message || "You are signed in. Your branches and videos are saved to your account."
-      : "Sign in or create an account to keep your branches and videos safe on every device.";
+      ? CLOUD.message || "You are signed in. Your branches, videos, habits and countdowns are saved to your account."
+      : "Sign in or create an account to keep your branches, videos, habits and countdowns safe on every device.";
   if (user) {
     const meta = user.user_metadata || {};
     const name = meta.name || meta.full_name || "";
@@ -784,7 +963,7 @@ function infoRow(label, value) {
 function renderInfo() {
   const rows = [
     infoRow("App", "Creondea · Creative workflow"),
-    infoRow("Version", "1.1")
+    infoRow("Version", "1.2")
   ];
   if (CLOUD.user) {
     const meta = CLOUD.user.user_metadata || {};
@@ -801,7 +980,9 @@ function renderInfo() {
     infoRow("Where data is saved", CLOUD.user ? "In this browser and in your account" : "In this browser only"),
     infoRow("Current branch", activeBranch() ? activeBranch().name : "None"),
     infoRow("Branches", String(branches.length)),
-    infoRow("Videos in this branch", String(ideas.length))
+    infoRow("Videos in this branch", String(ideas.length)),
+    infoRow("Habits in this branch", String(habits.length)),
+    infoRow("Countdowns in this branch", String(countdowns.length))
   );
   const list = $("info-list");
   list.replaceChildren(...rows);
@@ -843,7 +1024,7 @@ function setAuthMode(mode) {
 }
 
 function showTab(name) {
-  tab = ["videos", "calendar", "focus", "insights"].includes(name) ? name : "videos";
+  tab = ["videos", "calendar", "focus", "habits", "insights"].includes(name) ? name : "videos";
   saveSetting("creatorTab", tab);
   document.querySelectorAll("[data-tab]").forEach(button => {
     button.setAttribute("aria-pressed", String(button.dataset.tab === tab));
@@ -1009,13 +1190,75 @@ function shortDate(key, options) {
   return parseDate(key).toLocaleDateString("en", options);
 }
 
+function dayHeadline(key) {
+  const diff = daysBetween(today(), key);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Tomorrow";
+  if (diff === -1) return "Yesterday";
+  return shortDate(key, { weekday: "long", month: "long", day: "numeric" });
+}
+
+function dayPlanItem(idea) {
+  const row = make("div", "", "day-item" + (isOverdue(idea) ? " overdue" : ""));
+  const meta = make("div", "", "day-item-meta");
+  meta.append(make("span", idea.status));
+  if (idea.status !== "Published") meta.append(make("span", relativeDay(idea.publishDate), "muted"));
+  row.append(videoButton(idea), meta);
+  return row;
+}
+
+function renderDayPlan(container) {
+  const panel = make("div", "", "day-view" + (cursor === today() ? " today" : ""));
+  const head = make("div", "", "day-view-head");
+  const title = make("div");
+  title.append(
+    make("strong", dayHeadline(cursor)),
+    make("p", shortDate(cursor, { weekday: "long", month: "long", day: "numeric", year: "numeric" }), "muted")
+  );
+  head.append(title, makeButton("+ Add video on this day", "secondary", () => openAdder(cursor)));
+  panel.append(head);
+
+  const byDate = (a, b) => (a.publishDate || "9999").localeCompare(b.publishDate || "9999");
+  const overdue = ideas.filter(isOverdue).sort(byDate);
+  if (overdue.length) {
+    const section = make("div", "", "day-section");
+    section.append(make("h3", `Overdue (${overdue.length})`), ...overdue.map(dayPlanItem));
+    panel.append(section);
+  }
+
+  const scheduled = ideas.filter(idea => idea.publishDate === cursor).sort((a, b) => a.title.localeCompare(b.title));
+  const section = make("div", "", "day-section");
+  section.append(make("h3", `Scheduled (${scheduled.length})`));
+  if (scheduled.length) section.append(...scheduled.map(dayPlanItem));
+  else section.append(make("p", "Nothing scheduled for this day. Add a video, or drag one here to move it.", "muted"));
+  panel.append(section);
+
+  dropTarget(panel, "text/idea-date", id => {
+    const idea = ideas.find(i => i.id === id);
+    if (!idea || idea.publishDate === cursor) return;
+    idea.publishDate = cursor;
+    update();
+    toast("Rescheduled to " + cursor);
+  });
+  container.replaceChildren(panel);
+}
+
 function renderCalendar() {
   const calendar = $("calendar");
-  calendar.className = "calendar " + calendarView;
+  calendar.className = "calendar " + (calendarView === "day" ? "day-cal" : calendarView);
   $("calendar-nav").hidden = calendarView === "agenda";
   $("calendar-hint").hidden = calendarView === "agenda";
+  $("calendar-hint").textContent = calendarView === "day"
+    ? "Click a video to edit it. Drag a video here to move it to this day."
+    : "Click a date to add a video. Drag a video to reschedule it.";
   document.querySelectorAll("[data-calendar]").forEach(button =>
     button.setAttribute("aria-pressed", String(button.dataset.calendar === calendarView)));
+
+  if (calendarView === "day") {
+    $("month-name").textContent = shortDate(cursor, { month: "long", year: "numeric" });
+    renderDayPlan(calendar);
+    return;
+  }
 
   if (calendarView === "week") {
     const first = startOfWeek(cursor);
@@ -1064,7 +1307,9 @@ function agendaItems() {
 }
 
 function moveCalendar(step) {
-  if (calendarView === "week") {
+  if (calendarView === "day") {
+    cursor = addDays(cursor, step);
+  } else if (calendarView === "week") {
     cursor = addDays(cursor, step * 7);
   } else {
     const date = parseDate(cursor);
@@ -1095,6 +1340,9 @@ function renderInsights() {
   $("streak-count").textContent = uploadStreak();
   const minutes = ideas.reduce((sum, i) => sum + i.focusMinutes, 0);
   $("focus-total").textContent = minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  const weekStart = startOfWeek(today());
+  $("habit-week-count").textContent = habits.reduce((sum, habit) =>
+    sum + habit.log.filter(date => date >= weekStart && date <= today()).length, 0);
 
   $("stage-bars").replaceChildren(...STATUSES.map(status => {
     const count = ideas.filter(i => i.status === status).length;
@@ -1110,14 +1358,27 @@ function renderInsights() {
 
 // ---------- Focus timer ----------
 
-function freshTimer(minutes, ideaId = 0) {
-  return { minutes, ideaId, end: 0, left: minutes * 60 };
+function freshTimer(minutes, ideaId = 0, kind = "focus") {
+  return { minutes, ideaId, kind, end: 0, left: minutes * 60 };
 }
 
 function loadTimer() {
   try {
     const saved = JSON.parse(readSetting("creatorTimer", "null"));
-    return saved && [25, 5, 15].includes(saved.minutes) ? saved : freshTimer(25);
+    if (!saved || !Number.isFinite(Number(saved.minutes))) return freshTimer(25);
+    const minutes = Math.round(Number(saved.minutes));
+    if (minutes < 1 || minutes > 180) return freshTimer(25);
+    const kind = saved.kind === "focus" || saved.kind === "break"
+      ? saved.kind
+      : (minutes === 25 ? "focus" : "break");
+    const savedLeft = Number(saved.left);
+    return {
+      minutes,
+      ideaId: Number(saved.ideaId) || 0,
+      kind,
+      end: Number(saved.end) || 0,
+      left: savedLeft > 0 && savedLeft <= minutes * 60 ? savedLeft : minutes * 60
+    };
   } catch (error) {
     return freshTimer(25);
   }
@@ -1136,7 +1397,7 @@ function secondsLeft() {
 
 function sessionsToday() {
   const [date, count] = readSetting("creatorSessions", "").split(":");
-  return date === today() ? Number(count) : 0;
+  return date === today() ? Number(count) || 0 : 0;
 }
 
 function renderFocusVideos() {
@@ -1150,11 +1411,14 @@ function renderTimer() {
   const left = secondsLeft();
   const clock = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
   $("clock").textContent = clock;
-  $("timer-start").textContent = timer.end ? "Pause" : "Start";
+  $("timer-mode").textContent = timer.kind === "focus"
+    ? (timer.end ? "Focus session in progress" : "Focus session")
+    : (timer.end ? "Break in progress" : "Break");
+  $("timer-start").textContent = timer.end ? "Pause" : timer.kind === "focus" ? "Start focus" : "Start break";
   $("sessions-today").textContent = `Focus sessions finished today: ${sessionsToday()}`;
   document.title = timer.end ? `${clock} · Creondea` : "Creondea — Your Creative Workflow";
   document.querySelectorAll("[data-minutes]").forEach(button =>
-    button.setAttribute("aria-pressed", String(Number(button.dataset.minutes) === timer.minutes)));
+    button.setAttribute("aria-pressed", String(Number(button.dataset.minutes) === timer.minutes && button.dataset.kind === timer.kind)));
 }
 
 function beep() {
@@ -1172,17 +1436,22 @@ function finishTimer() {
     timer = saved;
     return;
   }
-  const wasFocus = timer.minutes === 25;
+  const wasFocus = timer.kind === "focus";
+  let message = "Break over. Ready for the next one?";
   if (wasFocus) {
     const idea = ideas.find(i => i.id === timer.ideaId);
-    if (idea) idea.focusMinutes += 25;
-    saveSetting("creatorSessions", `${today()}:${sessionsToday() + 1}`);
+    if (idea) idea.focusMinutes += timer.minutes;
+    const count = sessionsToday() + 1;
+    saveSetting("creatorSessions", `${today()}:${count}`);
+    message = count % 4 === 0
+      ? "Focus session done. Take a 15 minute break."
+      : "Focus session done. Take a break.";
   }
-  timer = freshTimer(timer.minutes, timer.ideaId);
+  timer = freshTimer(timer.minutes, timer.ideaId, timer.kind);
   saveTimer();
   update();
   beep();
-  toast(wasFocus ? "Focus session done. Take a break." : "Break over. Ready for the next one?");
+  toast(message);
 }
 
 function tick() {
@@ -1204,6 +1473,200 @@ function startOrPause() {
   }
   saveTimer();
   renderTimer();
+}
+
+// ---------- Habits ----------
+
+function habitStats(habit) {
+  const dates = new Set(habit.log);
+  const todayKey = today();
+  let current = 0;
+  let day = dates.has(todayKey) ? todayKey : addDays(todayKey, -1);
+  while (dates.has(day)) {
+    current++;
+    day = addDays(day, -1);
+  }
+  let best = 0;
+  let run = 0;
+  let previous = "";
+  [...dates].sort().forEach(date => {
+    run = previous && daysBetween(previous, date) === 1 ? run + 1 : 1;
+    best = Math.max(best, run);
+    previous = date;
+  });
+  return { current, best, total: dates.size };
+}
+
+function updateHabits() {
+  saveHabits();
+  renderHabits();
+  renderInsights();
+}
+
+function addHabit(name) {
+  const clean = name.trim().slice(0, 80);
+  if (!clean) return;
+  if (habits.some(habit => habit.name.toLowerCase() === clean.toLowerCase())) {
+    toast("That habit already exists");
+    return;
+  }
+  habits.push({ id: nextLocalId(habits), name: clean, log: [] });
+  updateHabits();
+  toast(`Habit "${clean}" added`);
+}
+
+function toggleHabit(id, key) {
+  if (key > today()) return;
+  const habit = habits.find(item => item.id === id);
+  if (!habit) return;
+  habit.log = habit.log.includes(key)
+    ? habit.log.filter(date => date !== key)
+    : textList([...habit.log, key]);
+  updateHabits();
+}
+
+function deleteHabit(habit) {
+  const position = habits.indexOf(habit);
+  const branchId = activeBranchId;
+  habits.splice(position, 1);
+  updateHabits();
+  toast(`Deleted habit "${habit.name}"`, () => {
+    if (branchId !== activeBranchId) {
+      toast("Undo is not available in another branch.");
+      return;
+    }
+    habits.splice(position, 0, habit);
+    updateHabits();
+  });
+}
+
+function makeHabitCard(habit) {
+  const stats = habitStats(habit);
+  const doneToday = habit.log.includes(today());
+  const card = make("article", "", "habit-card" + (doneToday ? " done" : ""));
+  const head = make("div", "", "habit-head");
+  head.append(make("h3", habit.name));
+  const remove = makeButton("Delete", "danger small", () => deleteHabit(habit));
+  remove.setAttribute("aria-label", "Delete habit " + habit.name);
+  head.append(remove);
+  card.append(head, make("p", `${stats.current}-day streak · Best ${stats.best} · ${stats.total} check-ins`, "muted habit-stats"));
+
+  const week = make("div", "", "habit-week");
+  for (let offset = 6; offset >= 0; offset--) {
+    const key = addDays(today(), -offset);
+    const logged = habit.log.includes(key);
+    const button = makeButton("", "secondary habit-day" + (logged ? " logged" : "") + (key === today() ? " today" : ""), () => toggleHabit(habit.id, key));
+    button.setAttribute("aria-pressed", String(logged));
+    button.setAttribute("aria-label", `${logged ? "Remove check-in for" : "Check in"} ${habit.name} on ${shortDate(key, { month: "long", day: "numeric" })}`);
+    button.title = key;
+    button.append(
+      make("span", shortDate(key, { weekday: "short" })),
+      make("strong", String(parseDate(key).getDate())),
+      make("span", logged ? "✓" : "", "habit-check")
+    );
+    week.append(button);
+  }
+  card.append(week);
+  return card;
+}
+
+function renderHabits() {
+  const list = $("habit-list");
+  const doneToday = habits.filter(habit => habit.log.includes(today())).length;
+  $("habit-summary").textContent = habits.length ? `${doneToday} of ${habits.length} done today` : "";
+  if (!habits.length) {
+    const empty = make("div", "", "empty-state");
+    empty.append(
+      make("h3", "No habits yet."),
+      make("p", "Add one small action you can repeat, or pick an idea above.", "muted")
+    );
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(...habits.map(makeHabitCard));
+}
+
+// ---------- Countdowns ----------
+
+function countdownLabel(days) {
+  if (days === 0) return "Today";
+  if (days === 1) return "Tomorrow";
+  if (days > 1) return `In ${days} days`;
+  if (days === -1) return "Yesterday";
+  return `${-days} days ago`;
+}
+
+function updateCountdowns() {
+  saveCountdowns();
+  renderCountdowns();
+}
+
+function addCountdown(title, dateValue) {
+  const clean = title.trim().slice(0, 80);
+  const date = validDate(dateValue);
+  if (!clean || !date) {
+    toast("Add a title and a date");
+    return;
+  }
+  if (countdowns.some(item => item.title.toLowerCase() === clean.toLowerCase() && item.date === date)) {
+    toast("That countdown already exists");
+    return;
+  }
+  countdowns.push({ id: nextLocalId(countdowns), title: clean, date });
+  updateCountdowns();
+  toast(`Countdown "${clean}" added`);
+}
+
+function deleteCountdown(item) {
+  const position = countdowns.indexOf(item);
+  const branchId = activeBranchId;
+  countdowns.splice(position, 1);
+  updateCountdowns();
+  toast(`Deleted countdown "${item.title}"`, () => {
+    if (branchId !== activeBranchId) {
+      toast("Undo is not available in another branch.");
+      return;
+    }
+    countdowns.splice(position, 0, item);
+    updateCountdowns();
+  });
+}
+
+function makeCountdownCard(item) {
+  const days = daysBetween(today(), item.date);
+  const state = days < 0 ? " past" : days === 0 ? " today" : "";
+  const card = make("article", "", "countdown-card" + state);
+  const info = make("div", "", "countdown-info");
+  info.append(
+    make("h3", item.title),
+    make("p", `${shortDate(item.date, { weekday: "short", month: "short", day: "numeric", year: "numeric" })} · ${countdownLabel(days)}`, "muted")
+  );
+  const big = make("div", "", "countdown-days");
+  big.append(make("strong", days === 0 ? "Today" : String(Math.abs(days))));
+  if (days !== 0) big.append(make("span", days > 0
+    ? (Math.abs(days) === 1 ? "day left" : "days left")
+    : (Math.abs(days) === 1 ? "day ago" : "days ago")));
+  const remove = makeButton("Delete", "danger small", () => deleteCountdown(item));
+  remove.setAttribute("aria-label", "Delete countdown " + item.title);
+  card.append(info, big, remove);
+  return card;
+}
+
+function renderCountdowns() {
+  const list = $("countdown-list");
+  if (!countdowns.length) {
+    list.replaceChildren(make("p", "No countdowns yet. Add a launch, deadline or anniversary.", "muted"));
+    return;
+  }
+  const sorted = [...countdowns].sort((a, b) => {
+    const da = daysBetween(today(), a.date);
+    const db = daysBetween(today(), b.date);
+    if ((da >= 0) !== (db >= 0)) return da >= 0 ? -1 : 1;
+    return da >= 0
+      ? a.date.localeCompare(b.date) || a.title.localeCompare(b.title)
+      : b.date.localeCompare(a.date) || a.title.localeCompare(b.title);
+  });
+  list.replaceChildren(...sorted.map(makeCountdownCard));
 }
 
 // ---------- Add and edit ----------
@@ -1390,18 +1853,38 @@ function download(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
+function backupData() {
+  return {
+    app: "Creondea",
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    activeBranchId,
+    branches: branches.map(branch => ({
+      id: branch.id,
+      name: branch.name,
+      description: branch.description,
+      ideas: branch.id === activeBranchId ? ideas : loadIdeas(branch.id),
+      habits: branch.id === activeBranchId ? habits : loadHabits(branch.id),
+      countdowns: branch.id === activeBranchId ? countdowns : loadCountdowns(branch.id)
+    }))
+  };
+}
+
 function exportBackup() {
-  download(`creator-planner-backup-${today()}.json`, JSON.stringify(ideas, null, 2), "application/json");
+  download(`creator-planner-backup-${today()}.json`, JSON.stringify(backupData(), null, 2), "application/json");
 }
 
 function exportCsv() {
   // A leading apostrophe stops spreadsheets running text as a formula
   const cell = value => {
-    const text = /^[=+\-@\t\r]/.test(value) ? "'" + value : String(value);
+    const text = /^[=+\-@\t\r]/.test(String(value)) ? "'" + value : String(value);
     return `"${text.replace(/"/g, '""')}"`;
   };
-  const rows = [["Title", "Status", "Priority", "Publishing date", "Tags", "Notes", "Script"]];
-  ideas.forEach(i => rows.push([i.title, i.status, PRIORITIES[i.priority], i.publishDate, i.tags.join(", "), i.notes, i.script]));
+  const rows = [["Title", "Status", "Priority", "Repeat", "Publishing date", "Published on", "Tags", "Checklist done", "Checklist total", "Focus minutes", "Notes", "Links", "Script"]];
+  ideas.forEach(i => rows.push([
+    i.title, i.status, PRIORITIES[i.priority], REPEATS[i.repeat], i.publishDate, i.publishedOn,
+    i.tags.join(", "), i.done.length, TASKS.length + i.steps.length, i.focusMinutes, i.notes, i.links, i.script
+  ]));
   // The first character tells Excel the file is UTF-8
   download(`creator-planner-${today()}.csv`, "\ufeff" + rows.map(row => row.map(cell).join(",")).join("\r\n"), "text/csv");
 }
@@ -1446,17 +1929,145 @@ function exportCalendar() {
   download(`creator-schedule-${today()}.ics`, lines.map(foldLine).join("\r\n") + "\r\n", "text/calendar");
 }
 
+function parseBackup(text) {
+  const data = JSON.parse(text);
+  if (Array.isArray(data)) {
+    if (data.some(item => !item || typeof item !== "object")) throw new Error("Not a list of ideas");
+    return { legacyIdeas: data.map(normalise) };
+  }
+  if (!data || typeof data !== "object" || !Array.isArray(data.branches)) {
+    throw new Error("Not a planner backup");
+  }
+  const list = data.branches
+    .filter(branch => branch && typeof branch === "object")
+    .map(branch => ({
+      id: branch.id ? String(branch.id) : "",
+      name: String(branch.name || "Imported branch").slice(0, 80) || "Imported branch",
+      description: String(branch.description || "").slice(0, 240),
+      ideas: (Array.isArray(branch.ideas) ? branch.ideas : [])
+        .filter(item => item && typeof item === "object").map(normalise),
+      habits: (Array.isArray(branch.habits) ? branch.habits : [])
+        .filter(item => item && typeof item === "object").map(normaliseHabit),
+      countdowns: (Array.isArray(branch.countdowns) ? branch.countdowns : [])
+        .filter(item => item && typeof item === "object").map(normaliseCountdown).filter(item => item.date)
+    }));
+  if (!list.length) throw new Error("No branches in backup");
+  return { branches: list };
+}
+
+async function importBranches(importedBranches) {
+  const summary = { added: 0, merged: 0, ideas: 0, habits: 0, countdowns: 0, storageFailed: false };
+  const touched = [];
+  const writeList = (key, list) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(list));
+    } catch (error) {
+      console.error(error);
+      summary.storageFailed = true;
+    }
+  };
+
+  for (const incoming of importedBranches) {
+    const existing = incoming.id ? branches.find(branch => branch.id === incoming.id) : null;
+    if (existing) {
+      // Do not mix another account's local branch with imported data
+      if (existing.owner && CLOUD.user && existing.owner !== CLOUD.user.id) continue;
+      if (!existing.owner && CLOUD.user) existing.owner = CLOUD.user.id;
+      summary.merged++;
+
+      const branchIdeas = existing.id === activeBranchId ? ideas : loadIdeas(existing.id);
+      const ideaIds = new Set(branchIdeas.map(idea => idea.id));
+      const newIdeas = incoming.ideas.filter(idea => !ideaIds.has(idea.id));
+      branchIdeas.push(...newIdeas);
+      summary.ideas += newIdeas.length;
+
+      const branchHabits = existing.id === activeBranchId ? habits : loadHabits(existing.id);
+      const habitIds = new Set(branchHabits.map(habit => habit.id));
+      const newHabits = incoming.habits.filter(habit => !habitIds.has(habit.id));
+      branchHabits.push(...newHabits);
+      summary.habits += newHabits.length;
+
+      const branchCountdowns = existing.id === activeBranchId ? countdowns : loadCountdowns(existing.id);
+      const countdownIds = new Set(branchCountdowns.map(item => item.id));
+      const newCountdowns = incoming.countdowns.filter(item => !countdownIds.has(item.id));
+      branchCountdowns.push(...newCountdowns);
+      summary.countdowns += newCountdowns.length;
+
+      if (existing.id === activeBranchId) {
+        ideas = branchIdeas;
+        habits = branchHabits;
+        countdowns = branchCountdowns;
+      } else {
+        writeList(ideasKey(existing.id), branchIdeas);
+        writeList(habitsKey(existing.id), branchHabits);
+        writeList(countdownsKey(existing.id), branchCountdowns);
+      }
+      touched.push(existing);
+    } else {
+      const branch = {
+        id: incoming.id || makeBranchId(),
+        name: incoming.name,
+        description: incoming.description,
+        owner: CLOUD.user ? CLOUD.user.id : ""
+      };
+      branches.push(branch);
+      writeList(ideasKey(branch.id), incoming.ideas);
+      writeList(habitsKey(branch.id), incoming.habits);
+      writeList(countdownsKey(branch.id), incoming.countdowns);
+      summary.added++;
+      summary.ideas += incoming.ideas.length;
+      summary.habits += incoming.habits.length;
+      summary.countdowns += incoming.countdowns.length;
+      touched.push(branch);
+    }
+  }
+
+  saveBranchesList(branches);
+  saveIdeasLocal();
+  saveHabitsLocal();
+  saveCountdownsLocal();
+
+  if (CLOUD.user) {
+    for (const branch of touched) {
+      if (branch.owner !== CLOUD.user.id) continue;
+      try {
+        await pushBranchData(
+          branch,
+          branch.id === activeBranchId ? ideas : loadIdeas(branch.id),
+          branch.id === activeBranchId ? habits : loadHabits(branch.id),
+          branch.id === activeBranchId ? countdowns : loadCountdowns(branch.id)
+        );
+      } catch (error) {
+        console.error(error);
+        CLOUD.message = "Some imported data is on this device only. " + (error.message || "Please try again.");
+      }
+    }
+  }
+  render();
+  renderBranchPanel();
+  renderInfo();
+  return summary;
+}
+
 async function importBackup() {
   const file = $("import-file").files[0];
   if (!file) return;
   try {
-    const imported = parseIdeas(await file.text());
-    const existing = new Set(ideas.map(i => i.id));
-    const added = imported.filter(i => !existing.has(i.id));
-    ideas.push(...added);
-    update();
-    alert(`Ideas imported: ${added.length}. Already here: ${imported.length - added.length}.`);
+    const backup = parseBackup(await file.text());
+    if (backup.legacyIdeas) {
+      const existing = new Set(ideas.map(idea => idea.id));
+      const added = backup.legacyIdeas.filter(idea => !existing.has(idea.id));
+      ideas.push(...added);
+      update();
+      alert(`Ideas imported: ${added.length}. Already here: ${backup.legacyIdeas.length - added.length}.`);
+    } else {
+      const summary = await importBranches(backup.branches);
+      let text = `Backup imported: ${summary.added} new branches, ${summary.merged} updated branches, ${summary.ideas} new videos, ${summary.habits} habits and ${summary.countdowns} countdowns.`;
+      if (summary.storageFailed) text += " Some data could not be saved in this browser.";
+      alert(text);
+    }
   } catch (error) {
+    console.error(error);
     alert("That file is not a planner backup.");
   }
   $("import-file").value = "";
@@ -1533,12 +2144,21 @@ window.addEventListener("storage", event => {
     branches = loadBranches();
     if (!branches.some(branch => branch.id === activeBranchId)) activeBranchId = branches[0].id;
     ideas = loadIdeas(activeBranchId);
+    habits = loadHabits(activeBranchId);
+    countdowns = loadCountdowns(activeBranchId);
     render();
     renderBranchPanel();
     renderInfo();
   } else if (event.key === ideasKey(activeBranchId)) {
     ideas = loadIdeas(activeBranchId);
     render();
+  } else if (event.key === habitsKey(activeBranchId)) {
+    habits = loadHabits(activeBranchId);
+    renderHabits();
+    renderInsights();
+  } else if (event.key === countdownsKey(activeBranchId)) {
+    countdowns = loadCountdowns(activeBranchId);
+    renderCountdowns();
   }
 });
 
@@ -1571,6 +2191,19 @@ $("branch-form").addEventListener("submit", async event => {
   const description = $("branch-description").value.trim();
   $("branch-form").reset();
   await createBranch(name, description);
+});
+
+$("habit-form").addEventListener("submit", event => {
+  event.preventDefault();
+  addHabit($("habit-name").value);
+  $("habit-name").value = "";
+});
+document.querySelectorAll("[data-habit]").forEach(button =>
+  button.addEventListener("click", () => addHabit(button.dataset.habit)));
+$("countdown-form").addEventListener("submit", event => {
+  event.preventDefault();
+  addCountdown($("countdown-title").value, $("countdown-date").value);
+  $("countdown-form").reset();
 });
 
 $("new-button").addEventListener("click", () => openAdder());
@@ -1627,10 +2260,27 @@ $("today-button").addEventListener("click", () => {
 });
 
 document.querySelectorAll("[data-minutes]").forEach(button => button.addEventListener("click", () => {
-  timer = freshTimer(Number(button.dataset.minutes), timer.ideaId);
+  timer = freshTimer(Number(button.dataset.minutes), timer.ideaId, button.dataset.kind);
   saveTimer();
   renderTimer();
 }));
+$("custom-focus").addEventListener("click", () => {
+  const minutes = Number($("custom-minutes").value);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 180) {
+    toast("Enter a focus length from 1 to 180 minutes");
+    $("custom-minutes").focus();
+    return;
+  }
+  timer = freshTimer(minutes, timer.ideaId, "focus");
+  saveTimer();
+  renderTimer();
+  toast(`Focus timer set to ${minutes} minutes`);
+});
+$("custom-minutes").addEventListener("keydown", event => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  $("custom-focus").click();
+});
 $("timer-start").addEventListener("click", startOrPause);
 $("timer-reset").addEventListener("click", () => {
   timer = freshTimer(timer.minutes, timer.ideaId);
@@ -1656,7 +2306,7 @@ document.addEventListener("keydown", event => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
   }
 
-  const tabs = { 1: "videos", 2: "calendar", 3: "focus", 4: "insights" };
+  const tabs = { 1: "videos", 2: "calendar", 3: "focus", 4: "habits", 5: "insights" };
   if (search || key === "/") {
     showTab("videos");
     $("idea-search").focus();
